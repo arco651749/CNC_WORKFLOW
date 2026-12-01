@@ -70,35 +70,134 @@ flowchart TD
 
 ---
 
-## 二、粗銑（Roughing）刀路生成方式與適用曲面
+## 二、刀路選用指南：總覽與粗銑
 
-| 刀路類型（FreeCAD 模組） | 核心參數 / 走刀模式 | 刀路特徵 | 最合適的曲面與幾何類型 |
-| :--- | :--- | :--- | :--- |
-| **`MillFace`**<br>(`Path.Op.MillFace`) | `BoundaryShape`: `Stock` / `Boundbox` / `Perimeter` / `Face Region`<br>`ClearingPattern`: `ZigZag` / `Offset` / `ZigZagOffset` / `Line` / `Grid` | 針對毛坯頂面做平面掃平，快速去除毛坯表皮不平整與頂部餘量。 | **毛坯頂面開粗（Facing）**：用於第一道工序，將毛坯頂面（如 `Z = 36 → 35 mm`）削平。 |
-| **`Profile`**<br>(`Path.Op.Profile`) | `Side`: `Outside` / `Inside`<br>`StepDown` 分層下刀<br>`OffsetExtra` 預留側壁精修餘量 | 沿零件投影輪廓內側或外側垂直分層切槽。 | **零件外輪廓開粗與毛坯外圍去料**：`StartDepth` 須從毛坯頂面起算以消除外圍圍牆，並留 `0.2~0.3 mm` 給側壁精修。 |
-| **`Pocket Shape`**<br>(`Path.Op.Pocket`) | `ClearingPattern`: `ZigZagOffset`、`Offset`、`ZigZag`、`Line`、`Grid`<br>`CutMode`: `Climb` / `Conventional` | 對指定平面或型腔邊界進行分層挖除。 | **2.5D 平底凹槽、階梯平台、底座肩部開粗**：開粗時可將 `FinalDepth` 設為 `目標 Z + 0.3 mm` 預留平面精銑餘量。 |
-| **`Adaptive`**<br>(`Path.Op.Adaptive`) | `OperationType`: `Clearing` / `Profiling`<br>恆定吃刀角與擺線路徑 | 維持刀具包角與切削負載恆定，避免轉角突然滿刀斷刀，適合大深切。 | **深型腔、難切削材料（不鏽鋼、硬鋁）、高效率高速開粗**。 |
-| **`Waterline`**<br>(`Path.Op.Waterline`) | `Algorithm`: `OCL Dropcutter` / `Experimental`<br>`LayerMode`: `Multi-pass`<br>`BoundaryAdjustment` 留餘量 | 依 Z 軸高度一層層沿 3D 曲面輪廓等高切削，產出階梯狀開粗造型。 | **3D 凸曲面 / 自由曲面 / 凸半球面粗銑**：安全地由上往下分層剝除曲面周圍大量毛坯，並留 `0.5 mm` 精修餘量。 |
-| **`Drilling` / `Helix`**<br>(`Path.Op.Drilling` / `Helix`) | `PeckEnabled`、`PeckDepth` / 螺旋漸進下刀 | 垂直啄鑽或螺旋切入孔位。 | **貫穿孔、盲孔、深槽預鑽落刀孔**。 |
+> 本節與第三節是「要用哪一種刀路、什麼時候用、怎麼設定」的完整清單，包含 FreeCAD 內建工序與本專案自製的刀路（`TOOLS/`）。
+> 每一列都標註驗證狀態：**已驗證**＝有案例跑過完整 01 → 02 → 03 閉環；**未驗證**＝只有原理或文獻，用之前先跑閉環。
+
+### 1. 決策流程
+
+```mermaid
+flowchart TD
+    Q0["Stage 0 必問：外框/頂面要不要銑？留肉厚？精修走法？最後等高圈？"] --> R
+    R["粗銑"] --> R1{"毛坯頂面要掃平？"}
+    R1 -- 要 --> RF["MillFace 掃平（T1）"]
+    R1 -- 不要 --> R2
+    RF --> R2["3D/2.5D 開粗：Adaptive（預設，T1）<br/>外框最後銑時 FinalDepth 只到底座頂"]
+    R2 --> F["精銑"]
+    F --> F1["平面：MillFace 精修（T1）"]
+    F1 --> F2{"凸台根部是直角？"}
+    F2 -- 是 --> FR["球根/根部清角：平底刀逐層相切（T1）"]
+    F2 -- 否 --> F3
+    FR --> F3{"曲面類型？"}
+    F3 -- 球面/球冠 --> FD["dome_spiral（T2）"]
+    F3 -- 單一凸起的自由曲面 --> FS["surface_spiral（T2）"]
+    F3 -- 多峰/凹槽/不規則外框 --> FM["分區後各做 surface_spiral<br/>或 3D Surface ZigZag 交叉（未驗證）"]
+    F3 -- 細長形 --> FZ["3D Surface ZigZag 沿長邊（未驗證）"]
+    FD --> P["外框：Profile 粗 + 精到留肉厚（換回 T1，整支程式最後）"]
+    FS --> P
+    FM --> P
+    FZ --> P
+```
+
+### 2. 標準加工順序（case01 v6 定案）
+
+| 順序 | 工序 | 刀具 | 說明 |
+| :-: | :--- | :-: | :--- |
+| 1 | 頂面掃平 | T1 平底 | Stage 0 第 1 條：料已銑過就省略 |
+| 2 | 3D 粗銑（Adaptive） | T1 | 外框最後銑時只粗到底座頂（Gotcha 17） |
+| 3 | 底座平面精修 | T1 | 留 0.3 → 0 |
+| 4 | 根部清角 | T1 | 球刀做不出直角根部（Gotcha 7） |
+| 5 | 曲面精修（螺旋） | T2 球刀 | 預設螺旋，最後等高繞一圈 |
+| 6 | 外框粗銑 + 精銑 | T1（換回） | 整支程式最後，底部留肉厚 0.1~0.2 mm |
+
+### 3. 粗銑刀路
+
+| 刀路 | 何時選 | 怎麼用（關鍵設定，括號為 case01 實測值） | 不要用在 | 狀態 |
+| :--- | :--- | :--- | :--- | :-: |
+| **`MillFace` 掃平**<br>`Path.Op.MillFace` | 毛坯頂面不平、有表皮，第一道工序 | `BoundaryShape = "Stock"`、`ClearEdges = True`（不開會留四角毛邊柱）、**一定要給 `Base`**（無頭模式沒有 Base 刀路為空）、`StepOver 50%`、`StepDown = 頂面餘量`（36 → 35） | 料已經銑過時（Stage 0 第 1 條） | 已驗證 |
+| **`Adaptive` 開粗（預設）**<br>`Path.Op.Adaptive` | 3D 曲面加周圍平面一次粗完；深切、難切材料；要恆定切削負載 | `OperationType = "Clearing"`、`Side = "Outside"`、`ModelAwareExperiment = True`、`StepDown 3`、`StepOver 25%`、`StockToLeave = ZStockToLeave = 0.3`、**`KeepToolDownRatio = 0`**（預設 3 會用 G0 穿料，Gotcha 8）；外框最後銑時 `FinalDepth = 底座頂`（Gotcha 17） | 毛坯外擴很小又要切穿時（會在粗銑就切斷工件） | 已驗證（case01：29.9 min） |
+| **`Waterline` 等高開粗**<br>`Path.Op.Waterline` | 不用 Adaptive 時的 3D 凸曲面分層剝料；或陡壁半精 | `Algorithm = "OCL Dropcutter"`、`LayerMode = "Multi-pass"`、`StepDown 3`、`BoundaryAdjustment` 留 0.5；建立後先清 `ExpressionEngine` 公式（否則鎖成單層） | 最終精修（OCL 往外偏 0.04~0.35 mm，Gotcha 6） | 已驗證（Antigravity V4） |
+| **`Pocket` 挖槽**<br>`Path.Op.Pocket` | 2.5D 平底凹槽、階梯平台 | `ClearingPattern = "ZigZagOffset"`、`FinalDepth = 目標 Z + 0.3` 留平面精修餘量 | 3D 曲面 | 未在本專案驗證 |
+| **`Profile` 外框粗銑**<br>`Path.Op.Profile` | 外框需要銑（Stage 0 第 1 條），排在整支程式最後 | `Side = "Outside"`、`StartDepth = 底座頂`（或毛坯頂，Gotcha 1）、`FinalDepth = 留肉厚`（0.15）、`StepDown 2.5`、`OffsetExtra 0.2`；Job 已有兩把刀時用 `cam_helpers.using_tc(tc1)` 建立 | 料已是成品外形時 | 已驗證（case01 v6） |
+| **`Drilling` / `Helix`** | 孔、預鑽下刀孔 | `PeckEnabled` 啄鑽；Helix 螺旋下刀 | 曲面 | 未驗證 |
 
 ---
 
-## 三、精銑（Finishing）刀路生成方式與適用曲面
+## 三、精銑刀路：何時選、怎麼用
 
-| 刀路類型 / 走刀模式 | 技術特性 | 優缺點 | 最合適的曲面與幾何類型 |
+### 1. 平面、側壁、根部（T1 平底刀）
+
+| 刀路 | 何時選 | 怎麼用（case01 實測值） | 狀態 |
+| :--- | :--- | :--- | :-: |
+| **`MillFace` 平面精修** | 底座肩部、平台、槽底 | `ExcludeRaisedAreas = True`（避開凸台）、`StartDepth = 目標 + 0.3`、`FinalDepth = 目標`、`StepOver 30%`；換球刀之前做完 | 已驗證（Z10.000） |
+| **`Profile` 外框精修** | 外框要尺寸 | `OffsetExtra = 0`、一刀到 `FinalDepth = 留肉厚`，排在外框粗銑之後、整支程式最後；Tier 1 檢查 `minZ == 留肉厚`、`minX/maxX` 剛好偏一個刀具半徑 | 已驗證（case01 v6） |
+| **根部清角（自製）**<br>`analytic_paths.sphere_root_flat_contours` | 球刀做不出的凸台根部直角（球刀最後一圈接觸點在 `z_floor + R·sin(asin(r/(R+r)))` 以上） | `z_top` = 接觸極限以上一點（R25 + 球刀 R3：接觸極限 12.68 → 取 13）、`dz = 0.2`、刀心半徑 = 球面半徑 + 刀具半徑、G2 順銑；放進 Custom 時 `feed_units="mm/s"`（Gotcha 16） | 已驗證（根部殘料 0） |
+
+### 2. 曲面精修：選哪一個
+
+| 曲面 | 首選 | 次選 / 備註 |
+| :--- | :--- | :--- |
+| **凸球面、半球、球冠** | **`dome_spiral`**（解析，0.2 s，殘料最準） | `surface_spiral` 也可以（結果相當，慢 400 倍） |
+| **單一凸起的自由曲面**（不對稱凸台、鼓包、殼件頂面） | **`surface_spiral`** | FreeCAD 內建 `3D Surface` Spiral：同條件 > 30 分鐘算不完，且陡坡步距被拉寬 |
+| **多個分離的凸起** | 分區（每個凸起各選面）後各做 `surface_spiral` | 未驗證 |
+| **凹槽、碗狀** | `3D Surface` ZigZag 0° + 90° 交叉 | `surface_spiral` 目前只做「從高處往外」，凹槽模式尚未實作 |
+| **C 形、L 形等不規則外框；中間有孔或島嶼** | 分區，或 `3D Surface` ZigZag 交叉 | 未驗證 |
+| **細長形** | `3D Surface` ZigZag 沿長邊 | 螺旋可用但繞圈浪費 |
+| **陡壁、公差 ≥ 0.15 mm** | `Waterline`（細 StepDown 0.2~0.5） | OCL 往外偏，只留殘料不過切 |
+| **倒勾** | 3 軸任何刀路都做不到 | 翻面夾持或 4/5 軸 |
+
+> Stage 0 第 3、4 條：沒有特別指定時一律用螺旋，最後在底面等高繞一圈。不管用哪一種，最後都由 Stage 3 的全場高度場判定。
+
+### 3. 自製螺旋刀路怎麼用
+
+兩者都輸出 `Path.Op.Custom` 工序（照常 grbl 後處理、Stage 2/3 驗證），共通功能：**切向進刀／退刀**（1/4 圓弧著陸，不垂直插入頂點）、**頂點降速**（`F·clamp(sin β / sin β_ref, min, 1)`，β = 刀軸與接觸點法向夾角）、**最後等高繞一圈**、**F 自動換成 mm/s**（Gotcha 16）。
+
+#### `dome_spiral`：整顆球面一條螺旋
+
+- **GUI**：在 Job 模型上點選球面 → 執行 `TOOLS/macros/DomeSpiral.FCMacro` → 對話框（球刀、殘料、降速、進退刀半徑、最後等高圈）→ OK。
+- **無頭**：
+  ```python
+  from fc_dome_spiral import add_dome_spiral_op
+  op, info = add_dome_spiral_op(job, tc2, base=model, face="Face7", scallop=0.005, name="T2_07_DomeSpiral")
+  ```
+- **參數**（預設值）：`scallop 0.003`（case01 用 0.005 → 3D 步距 0.327）、`theta_start_deg`（自動 = 球面最高點；只做一段球帶時改小）、`apex_slowdown True` / `beta_ref_deg 20` / `min_feed_ratio 0.5`、`lead_radius = max(r, 2)`、`final_rev True`、`climb True`。
+- **限制**：只接受凸、向上、球面下緣不低於球心（無倒勾）的球面。
+- **驗證**：case01 v5/v6 ALL PASS，殘料 0.0054 mm，T2 精修 20.7 → 14.0 min。
+
+#### `surface_spiral`：任意曲面 3D 等步距螺旋
+
+- **GUI**：在 Job 模型上點選曲面（Ctrl 可多選）→ 執行 `TOOLS/macros/SurfaceSpiral.FCMacro` → 對話框（球刀、殘料、底面高度、最後等高圈、解析度 0 = 自動）→ OK（約 1 分鐘，期間 FreeCAD 沒有回應）。
+- **無頭**：
+  ```python
+  from fc_surface_spiral import add_surface_spiral_op
+  op, info = add_surface_spiral_op(job, tc2, model, ["Face3"], scallop=0.005, name="T2_SurfaceSpiral")
+  ```
+- **自動決定**：中心 = 選取面最高點；`z_floor` = 選取面最低 Z（刀尖降到此即停，那圈就是最後等高圈）；邊界 = 選取面外框；設計高度場用**整個模型**（不會撞進選取面以外的幾何）。
+- **參數**（預設值）：`scallop 0.005`（3D 步距 = √(8·h·r)，平面公式，凸面偏保守、凹面略大）、`res "auto"`（0.1 mm；選取面有 > 70° 陡壁時改 0.05 mm）、`deflection 0.002`（過切精度約等於此值）、`n_rays 180`、`center` / `z_floor` 可手動指定。
+- **限制**：中心要在凸起頂部，從中心往外每個方向都是「先高後低」；分離的多個凸起、凹槽、射線會穿出又穿回的外框要分區；三角化約需 3 GB 記憶體（Gotcha 19）。
+- **驗證**：`claude_case02/README.md`：自由曲面零過切、殘料 ≤ 0.009 mm、周圍底面未被切低；半球結果與 `dome_spiral` 相當。
+
+#### 參數怎麼選
+
+| 參數 | 怎麼決定 |
+| :--- | :--- |
+| `scallop`（殘料高） | 公差的 1/5 左右；0.005 mm 是 case01/02 的值。步距越小時間越長（scallop 0.003 → 0.005，球面精修 17.9 → 14.0 min） |
+| `beta_ref` / `min_feed_ratio` | 頂點附近有效切速趨近 0，刀尖只是在磨擦。預設 20° / 0.5；材料黏刀或頂點有刀痕就降 `min_feed_ratio` |
+| `lead_radius` | 要大於前工序留量（0.3），預設 = 刀具半徑 |
+| `final_rev` | 預設開；只有底緣不在同一高度（例如曲面接斜面）才關 |
+
+### 4. FreeCAD 內建曲面精修工序（參考）
+
+| 刀路 | 特性 | 何時用 | 注意 |
 | :--- | :--- | :--- | :--- |
-| **`Pocket Shape` / `MillFace`（平面精修）** | 平底端銑刀對預留 `0.2~0.3 mm` 餘量的平面執行單層光面切削（`StepOver 25%~35%`）。 | 底面平整光亮、Z 軸尺寸精確，必須在換球刀前由平底刀完成。 | **底座肩部平面、2.5D 平底槽底面、階梯基準面**。 |
-| **`Profile`（側壁零餘量精修）** | 平底端銑刀以 `OffsetExtra = 0` 沿外框或內壁做全高/分層光順切削。 | 消除粗銑接痕、保證外徑/內孔尺寸公差。 | **2.5D 垂直側壁、底座外輪廓精修**。 |
-| **`3D Surface` — `Spiral`**<br>(`CutPattern = Spiral`) | FreeCAD 內建：在 **XY 平面**畫等距螺旋（間距 = StepOver），再以 Drop-Cutter 投影到曲面。 | 幾乎不提刀、無急停換向、進給平滑；但 XY 等距 → **陡坡處 3D 步距被拉寬**（70° 坡約 2.9 倍），只選曲面時會在邊界提早停（Gotcha 2），**沒有「最後等高繞一圈」選項**（要另補一道單層等高圈），計算較耗時。解析球面請改用 `dome_spiral`。 | **凸/凹半球面、圓形凸台、軸對稱曲面的頂部平緩區（$0^\circ \sim 45^\circ$）**。 |
-| **`3D Surface` — `Circular` / `CircularZigZag`** | 同心圓單向或往復繞圈切削。 | 貼合圓形對稱曲面，計算比 `Spiral` 穩定，但每圈換徑處有微小接痕。 | **圓形碟面、圓錐面、球面平緩區**。 |
-| **`3D Surface` — `Offset`** | 沿著目標曲面邊界形狀逐圈向內等距偏置。 | 邊緣貼合度佳，適合非圓形輪廓。 | **矩形倒圓角凸台、不規則外框的 3D 自由曲面與島嶼型腔**。 |
-| **`3D Surface` — `ZigZag`** | 沿指定角度（`CutPatternAngle`）平行往復直線掃描。 | 運算快、總行程短；但**在 $> 45^\circ$ 陡峭側壁處步距會被拉寬**。 | **平緩斜面、波浪面、大面積緩坡模具**；可採 `0°` + `90°` 兩道交叉掃描補足兩側步距。 |
-| **`3D Surface` — `Line`** | 平行單向掃描（每次回程提刀空跑回起點）。 | 全程維持一致的順銑/逆銑切削力，表面一致性高，但工時長。 | **高精度模具表面、表面紋路方向性要求嚴格的曲面**。 |
-| **`3D Surface` (`ScanType = Rotational`)** | 四軸旋轉掃描模式（繞旋轉軸進給）。 | 需具備第四軸（A/B 軸）硬體與後處理器支援。 | **圓柱浮雕、凸輪、葉片、360° 包覆圓周曲面**。 |
-| **`Waterline`（細步距陡壁精銑）**<br>(`StepDown = 0.2 ~ 0.5 mm`) | 以極小 Z 軸層厚沿曲面等高線精修。 | 解決 3D Surface 在陡峭處步距拉寬及邊界提早截斷的問題；但在頂部平坦處層距會過寬。⚠️ **FreeCAD 1.1 的 OCL Waterline 實測會往外偏 0.04~0.35 mm（少切）**，公差 `< 0.15 mm` 時不可單獨當最終精修，處理方式見第四節第 6 條。 | **陡峭側壁（坡度 $> 45^\circ$）的粗銑、半精銑，或公差寬鬆的精修**。 |
-| **`Custom` 解析刀路**<br>(`Path.Op.Custom`) | 以 Python 依曲面公式直接算出刀心軌跡（例如球面螺旋），寫入 Custom 工序的 `Gcode`。⚠️ Custom 文字裡的 `F` 會被當成 mm/s（見第四節第 16 條）。 | 精度只受弦高控制，計算幾乎不花時間（實測 0.1 s），可做連續螺旋、零提刀；但只適用於能寫出公式的曲面。 | **公差嚴格的解析曲面陡壁區**：半球下半部、圓柱、圓錐側壁、凸台根部清角（平底刀逐層相切）。 |
-| **任意曲面 3D 等步距螺旋**<br>(`TOOLS/fc_surface_spiral.py` / `SurfaceSpiral.FCMacro`) | 選一個或多個曲面（含自由曲面）。以 0.1 mm 設計高度場做球刀 drop-cutter，從最高點出發，沿刀心曲面的**弧長**等距排螺旋；刀尖降到底面那圈為止，最後等高繞一圈；切向進／退刀、頂點降速。 | 內建 Spiral 的骨架加上 dome spiral 的優點；陡坡不會拉寬步距、不會在邊界提早停。計算約 1 分鐘（內建 Spiral 同條件 > 30 分鐘仍算不完）。驗證數據見 `claude_case02/README.md`。 | **自由曲面凸起、無解析式的曲面**（中心要選在凸起頂部；分離的多個凸起請分開做）。球面請用 dome spiral（更快更準）。 |
-| **整顆球面一條螺旋**<br>(`TOOLS/fc_dome_spiral.py` / `DomeSpiral.FCMacro`) | 選一個凸球面，自動讀出球心、半徑、底面，從頂點一路螺旋到底（等 3D 步距）。含切向進／退刀、頂點附近降低進給，產生一道 `Custom` 工序。 | 一道工序取代「上半球 3D Surface + 下半球螺旋」，零提刀、無接痕。case01 實測 T2 精修 20.7 → 14.0 min，上半球殘料 0.008 → 0.0054 mm。 | **凸半球、球冠**（球面下緣不可低於球心，否則有倒勾）。 |
+| **`3D Surface` `ZigZag`** | 指定角度往復掃描，計算快 | 平緩面、大面積緩坡；凹槽；細長形 | > 45° 陡壁步距被拉寬，可 0° + 90° 交叉；只選曲面時邊界提早停（Gotcha 2）。Drop-Cutter 本身精準（case01 上半球殘料 ≤ 0.008） |
+| **`3D Surface` `Spiral`** | XY 平面等距螺旋再投影 | — | 被 `surface_spiral` 取代：陡坡步距拉寬、邊界提早停、沒有最後等高圈、同條件 > 30 分鐘算不完 |
+| **`3D Surface` `Circular` / `CircularZigZag`** | 同心圓 | 圓形碟面、圓錐 | 每圈換徑有接痕；`CircularZigZag` 在球頂 r = 0 會留殘尖（Antigravity 實測） |
+| **`3D Surface` `Offset`** | 沿邊界等距內偏 | 矩形倒圓角凸台、不規則外框 | 未驗證 |
+| **`3D Surface` `Line`** | 單向掃描，每趟提刀 | 紋路方向性要求嚴格 | 工時長 |
+| **`3D Surface` `Rotational`** | 四軸繞旋轉軸 | 圓柱浮雕、凸輪 | 需要第四軸與後處理支援 |
+| **`Waterline` 精修** | 細層厚等高 | 陡壁、公差 ≥ 0.15 mm | OCL 往外偏 0.04~0.35 mm（Gotcha 6）；縮小 SampleInterval 只改善一半、時間 6 倍 |
 
 ---
 
