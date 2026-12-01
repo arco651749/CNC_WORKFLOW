@@ -13,7 +13,7 @@ GUI：TOOLS/macros/DomeSpiral.FCMacro（在 Job 的模型上選一個球面 → 
   2. dome_spiral() 產生刀路，F 以 mm/s 寫入（FreeCAD 會把 Custom 文字的 F 當 mm/s，後處理 ×60）。
   3. 建立 Path.Op.Custom（Source = Text），指派 ToolController。
      Job 已有兩把以上刀具時，無頭模式的 Create() 會在 PathUtils.findToolController 丟
-     UnboundLocalError（Gotcha：無頭多刀）；這裡在 Create 期間暫時讓它直接回傳指定的 tc。
+     UnboundLocalError（Gotcha：無頭多刀）；用 cam_helpers.using_tc 在 Create 期間直接回傳指定的 tc。
   4. 參數存進工序的 Comment，方便日後追溯。
 
 刀路參數說明見 dome_spiral.py。
@@ -66,7 +66,7 @@ def add_dome_spiral_op(job, tc, base=None, face=None, sphere=None, name="DomeSpi
     回傳 (op, info)
     """
     import Path.Op.Custom as OpCustom
-    import PathScripts.PathUtils as PathUtils
+    from cam_helpers import using_tc
 
     theta_top = 90.0
     if sphere is None:
@@ -91,12 +91,8 @@ def add_dome_spiral_op(job, tc, base=None, face=None, sphere=None, name="DomeSpi
         pass
     lines, info = dome_spiral(sphere, r, **kw)
 
-    orig = PathUtils.findToolController
-    PathUtils.findToolController = lambda obj, proxy, name=None: tc
-    try:
+    with using_tc(tc):
         op = OpCustom.Create(name, parentJob=job)
-    finally:
-        PathUtils.findToolController = orig
     op.ToolController = tc
     op.Source = "Text"
     op.Gcode = lines

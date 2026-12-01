@@ -71,6 +71,7 @@ class Dialog(QtWidgets.QDialog):
         self.beta = dbl(20.0, 1.0, 89.0, 1, 1.0); lay.addRow("降速起點 β_ref (°)", self.beta)
         self.fmin = dbl(0.5, 0.05, 1.0, 2, 0.05); lay.addRow("最低進給倍率", self.fmin)
         self.lead = dbl(3.0, 0.5, 50.0, 2, 0.5); lay.addRow("切向進/退刀弧半徑 (mm)", self.lead)
+        self.frev = QtWidgets.QCheckBox("最後在底層等高繞一圈"); self.frev.setChecked(True); lay.addRow(self.frev)
         self.name = QtWidgets.QLineEdit("DomeSpiral"); lay.addRow("工序名稱", self.name)
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
         bb.accepted.connect(self.accept); bb.rejected.connect(self.reject)
@@ -107,7 +108,8 @@ def main():
         op, info = fc_dome_spiral.add_dome_spiral_op(
             job, tc, sphere=sphere, name=dlg.name.text() or "DomeSpiral",
             theta_start_deg=theta_top, scallop=dlg.scallop.value(), apex_slowdown=dlg.slow.isChecked(),
-            beta_ref_deg=dlg.beta.value(), min_feed_ratio=dlg.fmin.value(), lead_radius=dlg.lead.value())
+            beta_ref_deg=dlg.beta.value(), min_feed_ratio=dlg.fmin.value(), lead_radius=dlg.lead.value(),
+            final_rev=dlg.frev.isChecked())
         doc.commitTransaction()
     except Exception:
         doc.abortTransaction()

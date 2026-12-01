@@ -23,9 +23,21 @@ flowchart TD
 
 ### 各階段執行規範與驗證閘門
 
+#### Stage 0：規劃前必問（寫 01 之前先問使用者，答案寫進案例的 cfg）
+
+| # | 要問的事 | 為什麼 | 沒講時的預設 | case01 cfg |
+| :-: | :--- | :--- | :--- | :--- |
+| 1 | **外框（與頂面）需要銑嗎？** | 叫來的料常常已經是成品外形，或已經銑過；不需要就不要排工序 | 要銑 | `perimeter.enabled` |
+| 2 | **外框底部要留肉厚嗎？留多少？** | 銑空的話，最後一刀工件會飛出去 | 要留，`0.1 ~ 0.2 mm`（下機後再去除） | `perimeter.skin` |
+| 3 | **曲面精修用什麼走法？** | 螺旋銑零提刀、無換向接痕，最常用 | **螺旋銑**：解析曲面用 `dome_spiral`；自由曲面用 `3D Surface` `Spiral` | `dome.enabled` |
+| 4 | **螺旋最後一刀要不要等高繞一圈？** | 消除螺旋終點的楔形殘料，底緣高度一致 | **要** | `dome.final_rev` |
+
+- **外框排在整支程式最後**（球刀精修之後再換回 T1），所以有外框時程式是 `T1 → M6 T2 → M6 T1`，多一次換刀。精修期間工件與料框仍連成一體，剛性最好。
+- 外框最後銑時，**其他工序都不得切到底座頂面以下**（毛坯每邊常只多 1 mm，粗銑若到 Z0 會在粗銑時就把工件切離料框，見 Gotcha 17）。Tier 1 要檢查：外框 `minZ == skin`、其他工序 `minZ >= 底座頂`、最後一道工序是外框。
+
 #### Stage 1：`01_generate_toolpath.py`（Python 規劃與生成刀具路徑）
-- **工序分組原則（減少換刀）**：將所有使用 **T1 平底端銑刀** 的工序（頂面掃平 → 外輪廓粗切 → 曲面等高開粗 → 底座平面開粗 → **底座平面精修** → **外框側壁精修**）全部做完，再換 **T2 球刀** 進行 3D 曲面精銑（頂部平緩區＋下半部陡峭區）。
-- **夾持與斷開安全**：實機切斷外輪廓至 `Z = 0` 時，必須搭配 **連接橋（`Path.Dressup.Tag` / Holding Tabs）** 或保留底部夾持台階（`ExtZneg` 供二次翻面夾持），避免切斷瞬間工件飛出打刀。
+- **工序分組原則（減少換刀）**：T1 平底端銑刀工序（頂面掃平 → 3D 粗銑 → 底座平面精修 → 球根清角）做完，換 **T2 球刀** 做 3D 曲面精銑，最後換回 T1 銑外框（Stage 0 第 1、2 條）。
+- **夾持與斷開安全**：外框底部預設留肉厚（`skin = 0.1 ~ 0.2 mm`），不切穿；真的要切穿到 `Z = 0` 時，必須搭配 **連接橋（`Path.Dressup.Tag` / Holding Tabs）** 或保留底部夾持台階（`ExtZneg` 供二次翻面夾持），避免切斷瞬間工件飛出打刀。
 - **無頭多刀避坑**：FreeCAD 1.1 無頭模式下若 Job 已有兩把刀，呼叫 `Create()` 會觸發 `PathUtils.findToolController` 的 `UnboundLocalError`。腳本應先在**單把刀狀態**下建立所有工序，再以 `job.Proxy.addToolController(tc_finish)` 加入 T2 並指派給精銑工序。
 - **防卡死與效能規範**：
   - 避免對高密度 `Spiral`（`BoundaryEnforcement = False`）與多層 `OCL Dropcutter` `Waterline` 同時觸發整份 `doc.recompute()`（實測曾卡死超過 13 分鐘）。
@@ -77,7 +89,7 @@ flowchart TD
 | :--- | :--- | :--- | :--- |
 | **`Pocket Shape` / `MillFace`（平面精修）** | 平底端銑刀對預留 `0.2~0.3 mm` 餘量的平面執行單層光面切削（`StepOver 25%~35%`）。 | 底面平整光亮、Z 軸尺寸精確，必須在換球刀前由平底刀完成。 | **底座肩部平面、2.5D 平底槽底面、階梯基準面**。 |
 | **`Profile`（側壁零餘量精修）** | 平底端銑刀以 `OffsetExtra = 0` 沿外框或內壁做全高/分層光順切削。 | 消除粗銑接痕、保證外徑/內孔尺寸公差。 | **2.5D 垂直側壁、底座外輪廓精修**。 |
-| **`3D Surface` — `Spiral`**<br>(`CutPattern = Spiral`) | 連續螺旋線由中心向邊緣展開並做 3D Drop-Cutter 投影。 | 幾乎不提刀、無急停換向、進給平滑、刀痕最均勻；*注意在 FreeCAD 中計算較耗時*。 | **凸/凹半球面、圓形凸台、軸對稱曲面的頂部平緩區（$0^\circ \sim 45^\circ$）**。 |
+| **`3D Surface` — `Spiral`**<br>(`CutPattern = Spiral`) | FreeCAD 內建：在 **XY 平面**畫等距螺旋（間距 = StepOver），再以 Drop-Cutter 投影到曲面。 | 幾乎不提刀、無急停換向、進給平滑；但 XY 等距 → **陡坡處 3D 步距被拉寬**（70° 坡約 2.9 倍），只選曲面時會在邊界提早停（Gotcha 2），**沒有「最後等高繞一圈」選項**（要另補一道單層等高圈），計算較耗時。解析球面請改用 `dome_spiral`。 | **凸/凹半球面、圓形凸台、軸對稱曲面的頂部平緩區（$0^\circ \sim 45^\circ$）**。 |
 | **`3D Surface` — `Circular` / `CircularZigZag`** | 同心圓單向或往復繞圈切削。 | 貼合圓形對稱曲面，計算比 `Spiral` 穩定，但每圈換徑處有微小接痕。 | **圓形碟面、圓錐面、球面平緩區**。 |
 | **`3D Surface` — `Offset`** | 沿著目標曲面邊界形狀逐圈向內等距偏置。 | 邊緣貼合度佳，適合非圓形輪廓。 | **矩形倒圓角凸台、不規則外框的 3D 自由曲面與島嶼型腔**。 |
 | **`3D Surface` — `ZigZag`** | 沿指定角度（`CutPatternAngle`）平行往復直線掃描。 | 運算快、總行程短；但**在 $> 45^\circ$ 陡峭側壁處步距會被拉寬**。 | **平緩斜面、波浪面、大面積緩坡模具**；可採 `0°` + `90°` 兩道交叉掃描補足兩側步距。 |
@@ -226,7 +238,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "TOOLS"))
 | `dome_spiral.py` | 否 | 1 | `dome_spiral(sphere, tool_r, scallop, ...)`：**整顆凸球面一條螺旋**（頂點 → 底面），含：<br>切向進刀（在切線／法向平面走 1/4 圓弧著陸，不垂直插入頂點）與切向退刀<br>頂點降速：`F·clamp(sin β / sin β_ref, min_feed_ratio, 1)`，β = 刀軸與接觸點法向夾角（越近頂點有效切速越接近 0）<br>`info` 回傳步距、圈數、G1 長度、含降速的工時估算。也可當 CLI 直接輸出 `.nc`。 |
 | `fc_dome_spiral.py` | 是 | 1 | `add_dome_spiral_op(job, tc, base=model, face="FaceN", scallop=...)`：從球面自動讀球心／半徑／底面，在 Job 中建立 Custom 工序（F 自動 ÷60、自動處理無頭雙刀問題）。<br>`sphere_from_face(face)`：只接受凸、向上、無倒勾的球面。 |
 | `macros/DomeSpiral.FCMacro` | 是（GUI） | 1 | GUI 巨集：在 Job 模型上點選球面 → 執行 → 對話框選球刀與參數 → 新增工序。可直接從 repo 執行；複製到使用者巨集資料夾時，請把檔頭 `TOOLS_DIR` 改成 repo 的 `TOOLS` 路徑。 |
-| `cam_helpers.py` | 是 | 1 | 無頭 CAM 避坑函式：<br>`setup_tc`（進給帶 mm/min 單位）、`add_tool_controller`（最後才加第二把刀）、`clear_expr`、`timed_recompute`（單工序計時，空刀路自動重算並警告）、`recompute_tcs`、`post_grbl`（自動加 `--tool-change`）。 |
+| `cam_helpers.py` | 是 | 1 | 無頭 CAM 避坑函式：<br>`setup_tc`（進給帶 mm/min 單位）、`add_tool_controller`（最後才加第二把刀）、`clear_expr`、`timed_recompute`（單工序計時，空刀路自動重算並警告）、`recompute_tcs`、`post_grbl`（自動加 `--tool-change`）、`using_tc`（Job 已有兩把刀時建立工序，例如最後銑的外框）。 |
 | `gcode_postprocess.py` | 否 | 5 | `optimize(src, dst, tools, stock)`，也可用 CLI 執行：<br>依當下材料高度場降低工序內提刀、刪零長度 G1、共線壓縮（以模態進給判斷 F 是否真的改變）。 |
 | `archive_case.py` | 否 | 歸檔 | CLI：組裝「摘要 + STEP + G-code」的自包含案例 `.md`，回填 `AI_AGENT_READING_DIRECTIVE` 行號，並以 assert 自檢。 |
 | `selftest.py` | 是 | — | 以半球為基準測試上述模組（含 dome spiral 與雙刀 Job 中建立工序、F 單位）。**修改 TOOLS 後先跑一次**：`freecadcmd.exe TOOLS\selftest.py` 要得到 `SELFTEST: OK`。 |
@@ -269,3 +281,7 @@ RC.write_result("stage3.json", gate)
     - 寫 `F900` 會輸出 `F54000`、`F1200` 會輸出 `F72000`。case01（v4 以前）的球根清角與下半球螺旋都中了這個坑，歸檔的 G-code 也是；舊的工時估算只用「每把刀的額定進給」，所以沒有抓到。
     - 解法：寫進 Custom 的 F 要先 ÷60。`analytic_paths` 的函式與 `dome_spiral` 都有 `feed_units="mm/s"` 參數，`fc_dome_spiral` 會自動使用。
     - 驗證：`gcode_parser` 現在會記錄每段的實際 F，`heightmap_sim` 的 `op_stats` 有 `minF / maxF`，工時也改用實際 F 估算。Tier 1 要加「每道工序 `maxF` ≤ 該刀額定進給」的規則（case01 的 03 已加）。
+17. **毛坯外擴量小時，粗銑到 Z0 會在粗銑階段就把工件切離料框**：
+    - case01 毛坯每邊只多 1 mm，`Adaptive` `FinalDepth = 0` 會把外圍整圈清到 Z0，後面所有精修都在一個已經分離的工件上做（實機會飛出去）。
+    - 解法：外框最後銑時，粗銑 `FinalDepth` 只到底座頂面（case01 為 Z10），外框再由 `Profile` 分層側銑到留肉厚（`T1_08` 粗 OffsetExtra 0.2、每層 2.5 mm → `T1_09` 精 0）。
+    - Tier 1 以「非外框工序 `minZ >= 底座頂`」檢查。

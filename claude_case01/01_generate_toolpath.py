@@ -11,7 +11,7 @@ import Part
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "TOOLS"))
-from cam_helpers import setup_tc, add_tool_controller, clear_expr, timed_recompute, post_grbl
+from cam_helpers import setup_tc, add_tool_controller, clear_expr, timed_recompute, post_grbl, using_tc
 import analytic_paths as AP
 
 OUT = os.path.join(HERE, "out")
@@ -35,7 +35,13 @@ CFG = {
     "lower": dict(mode="spiral", theta_start=50.0, scallop=0.003, stepdown=0.25, sample=0.25,
                   start_z=28.5, final_z=10.0, boundary_adjust=0.0, algorithm="OCL Dropcutter", lin_defl=None),
     # 整顆球面一條螺旋（TOOLS/fc_dome_spiral）。enabled=True 時取代 upper + lower 兩道 T2 工序
-    "dome": dict(enabled=False, scallop=0.005, apex_slowdown=True, beta_ref=20.0, min_ratio=0.5, lead=3.0),
+    "dome": dict(enabled=False, scallop=0.005, apex_slowdown=True, beta_ref=20.0, min_ratio=0.5, lead=3.0,
+                 final_rev=True),
+    # 外框（規劃前必問：料是否已是成品尺寸？要留多少肉厚？）
+    #   enabled=False：叫來的料已是成品外形，不銑外框
+    #   skin：外框底部留肉厚（工件不會在最後一刀飛出去，下機後再去除），0 = 切穿到 Z0
+    #   last=True：外框排在整支程式最後（球刀精修之後再換回 T1），精修期間工件與料框仍連成一體
+    "perimeter": dict(enabled=True, skin=0.0, last=False, stepdown=2.5, rough_offset=0.2),
 }
 _cfg = os.environ.get("CASE_CFG")   # 用環境變數傳設定（freecadcmd 會把 .json 參數當檔案開啟）
 if _cfg:
@@ -47,6 +53,7 @@ if _cfg:
                 CFG[k] = v
 
 report = {"cfg": CFG, "ops": []}
+PER = CFG["perimeter"]
 T0 = time.time()
 SPHERE = AP.Sphere(cx=40, cy=40, cz=10, R=25, z_floor=10)
 
@@ -117,7 +124,8 @@ if CFG["rough"]["enabled"]:
     op.ZStockToLeave = CFG["leave_z"]
     clear_expr(op)
     op.StartDepth = STOCK_TOP - 1.0
-    op.FinalDepth = 0.0
+    # 外框最後銑時，粗銑只到底座頂面高度：毛坯每邊只多 1 mm，粗到 Z0 等於粗銑時就把工件切離料框
+    op.FinalDepth = 10.0 if PER["last"] else 0.0
     op.StepDown = r["stepdown"]
     op.Tolerance = 0.1
     op.KeepToolDownRatio = r["keep_down"]
@@ -137,20 +145,25 @@ op.StepDown = CFG["leave_z"]
 op.StepOver = 30
 ops_t1.append(op)
 
-# 4. 外框側壁零餘量精修（Z10 以上無零件牆，圍牆由 Adaptive 清除，Tier 3 驗證）
-op = OpProfile.Create("T1_04_PerimeterFinish")
-op.ToolController = tc1
-op.Side = "Outside"
-op.processPerimeter = True
-op.processHoles = False
-op.processCircles = False
-op.Base = [(model, ["Face5"])]          # 底面 -> 80x80 外框
-clear_expr(op)
-op.StartDepth = 10.0
-op.FinalDepth = 0.0
-op.StepDown = 10.0
-op.OffsetExtra = 0.0
-ops_t1.append(op)
+# 4. 外框側壁精修（不是最後銑的舊排法：Z10 以上圍牆由 Adaptive 清除）
+def make_perimeter(name, offset, start_z, stepdown):
+    op = OpProfile.Create(name)
+    op.ToolController = tc1
+    op.Side = "Outside"
+    op.processPerimeter = True
+    op.processHoles = False
+    op.processCircles = False
+    op.Base = [(model, ["Face5"])]          # 底面 -> 80x80 外框
+    clear_expr(op)
+    op.StartDepth = start_z
+    op.FinalDepth = PER["skin"]
+    op.StepDown = stepdown
+    op.OffsetExtra = offset
+    return op
+
+
+if PER["enabled"] and not PER["last"]:
+    ops_t1.append(make_perimeter("T1_04_PerimeterFinish", 0.0, 10.0, 10.0))
 
 # 5. 球根清角（解析，Custom op）
 if CFG["root"]["enabled"]:
@@ -224,13 +237,23 @@ if DOME:   # 整顆球面一條螺旋：直接從模型的球面建立（fc_dome
     d = CFG["dome"]
     op, info = add_dome_spiral_op(job, tc2, base=model, face=F_SPH, name="T2_07_DomeSpiral",
                                   scallop=d["scallop"], apex_slowdown=d["apex_slowdown"], beta_ref_deg=d["beta_ref"],
-                                  min_feed_ratio=d["min_ratio"], lead_radius=d["lead"], safe_z=41.0)
+                                  min_feed_ratio=d["min_ratio"], lead_radius=d["lead"], final_rev=d["final_rev"],
+                                  safe_z=41.0)
     ops_t2.append(op)
     report["dome_spiral"] = info
     print("  dome spiral:", {k: v for k, v in info.items() if k != "feed_profile"})
 
+# 外框最後銑：球刀精修之後換回 T1，分層側銑到留肉厚（粗 + 精）
+ops_t1b = []
+if PER["enabled"] and PER["last"]:
+    with using_tc(tc1):
+        ops_t1b.append(make_perimeter("T1_08_PerimeterRough", PER["rough_offset"], 10.0, PER["stepdown"]))
+        ops_t1b.append(make_perimeter("T1_09_PerimeterFinish", 0.0, 10.0, 10.0 - PER["skin"]))
+    for op in ops_t1b:
+        op.ToolController = tc1
+
 print("recompute ops:")
-for op in ops_t1 + ops_t2:
+for op in ops_t1 + ops_t2 + ops_t1b:
     timed_recompute(op, report["ops"])
 
 tag = CFG["tag"]

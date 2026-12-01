@@ -10,7 +10,9 @@ cam_helpers.py — FreeCAD 1.1 無頭 CAM 腳本的避坑輔助函式（需 free
   clear_expr          清掉 ExpressionEngine 預設公式（否則 StartDepth/StepDown 會被鎖住）
   recompute_tcs       ToolController 要個別 recompute，否則 G-code 沒有 M6 / M3
   post_grbl           grbl 後處理 + --tool-change（預設不輸出 M6）
+  using_tc            Job 已有兩把刀時建立工序（無頭 Create() 會在 findToolController 丟 UnboundLocalError）
 """
+import contextlib
 import time
 
 import FreeCAD as App
@@ -35,6 +37,20 @@ def add_tool_controller(job, shape_id, label, number, dia, rpm, feed, plunge):
     setup_tc(tc, label, number, dia, rpm, feed, plunge)
     job.Proxy.addToolController(tc)
     return tc
+
+
+@contextlib.contextmanager
+def using_tc(tc):
+    """with using_tc(tc1): op = OpProfile.Create("...")
+    Job 已有兩把以上刀具時，無頭模式的 Op Create() 會呼叫 PathUtils.findToolController，
+    沒有 GUI 可以問使用者而丟 UnboundLocalError。期間暫時讓它直接回傳指定的 tc。"""
+    import PathScripts.PathUtils as PathUtils
+    orig = PathUtils.findToolController
+    PathUtils.findToolController = lambda obj, proxy, name=None: tc
+    try:
+        yield tc
+    finally:
+        PathUtils.findToolController = orig
 
 
 def clear_expr(op, props=("StartDepth", "FinalDepth", "StepDown")):

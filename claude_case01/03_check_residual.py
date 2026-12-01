@@ -18,13 +18,20 @@ res = 0.1
 xs = -1 + (np.arange(H.shape[1]) + 0.5) * res
 ys = -1 + (np.arange(H.shape[0]) + 0.5) * res
 C, RS = (40.0, 40.0, 10.0), 25.0
+# 外框設定取自 Stage 1（留肉厚 = 外框外側的目標高度；外框是否最後銑）
+_st1 = os.path.join(OUT, f"stage1_{TAG[:-3] if TAG.endswith('opt') else TAG}.json")
+PER = dict(enabled=True, skin=0.0, last=False)
+if os.path.exists(_st1):
+    PER.update(json.load(open(_st1, encoding="utf-8"))["cfg"].get("perimeter", {}))
+SKIN = PER["skin"]
+print(f"perimeter: {PER}")
 
 
 def target(X, Y):
     inside = (X >= 0) & (X <= 80) & (Y >= 0) & (Y <= 80)
     r2 = (X - C[0]) ** 2 + (Y - C[1]) ** 2
     h = np.where(r2 < RS ** 2, C[2] + np.sqrt(np.clip(RS ** 2 - r2, 0, None)), 10.0)
-    return np.where(inside, h, 0.0)
+    return np.where(inside, h, SKIN)
 
 
 def normal_error(X, Y, H, h):
@@ -45,10 +52,22 @@ DOME = any(k.startswith("T2_07") for k in S)          # cfg dome.enabled：整�
 rules = [
     dict(name="T1 頂面掃平深度", op="T1_01", key="minZ", eq=35.0),
     dict(name="T1 肩部精修到 Z10", op="T1_03", key="minZ", eq=10.0),
-    dict(name="T1 外框到 Z0", op="T1_04", key="minZ", eq=0.0),
-    dict(name="T1 外框偏置 = R (X min)", op="T1_04", key="minX", eq=-3.0, tol=0.01),
-    dict(name="T1 外框偏置 = R (X max)", op="T1_04", key="maxX", eq=83.0, tol=0.01),
+    dict(name="T1 球根清角到 Z10", op="T1_05", key="minZ", eq=10.0),
 ]
+PO = "T1_09" if PER["last"] else "T1_04"            # 外框精修工序
+if PER["enabled"]:
+    rules += [
+        dict(name=f"外框精修到留肉厚 Z{SKIN}", op=PO, key="minZ", eq=SKIN),
+        dict(name="外框偏置 = R (X min)", op=PO, key="minX", eq=-3.0, tol=0.01),
+        dict(name="外框偏置 = R (X max)", op=PO, key="maxX", eq=83.0, tol=0.01),
+    ]
+    if PER["last"]:
+        rules.append(dict(name=f"外框粗銑到留肉厚 Z{SKIN}", op="T1_08", key="minZ", eq=SKIN))
+# 除外框外，任何工序都不得低於底座頂 Z10（外框最後銑時，工件在精修期間必須和料框連在一起）
+if PER["last"]:
+    for k, v in S.items():
+        if not k.startswith(("T1_04", "T1_08", "T1_09")) and v["g1"]:
+            rules.append(dict(name=f"非外框工序不低於 Z10: {k[:24]}", op=k, key="minZ", ge=10.0 - 0.001))
 if DOME:
     rules += [
         # maxZ / maxR 會被空中的切向進/退刀弧拉高，不拿來判定；到頂點看 minR，曲面品質由 Tier 2/3 判定
@@ -69,6 +88,9 @@ for k, v in S.items():
     if v.get("maxF") is not None and v["tool"] in FEED_MAX:
         rules.append(dict(name=f"進給上限 {k[:28]}", op=k, key="maxF", le=FEED_MAX[v["tool"]] * 1.001))
 RC.check_coverage(S, rules, gate)
+if PER["enabled"] and PER["last"]:
+    last = [k for k, v in S.items() if v["g1"]][-1]
+    gate("外框排在程式最後", last.startswith("T1_09"), f"最後一道 G1 工序 = {last}")
 if not DOME:
     up = next((v for k, v in S.items() if k.startswith("T2_05")), {})
     lo = next((v for k, v in S.items() if k.startswith("T2_06")), {})
