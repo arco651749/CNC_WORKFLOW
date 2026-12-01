@@ -1,0 +1,8 @@
+# 模擬與產出檔（可由腳本重新產生；最終 STEP / G-code 已附在 cnc_cases/*.md）
+claude_case01/out/
+**/out/
+probe_out.txt
+__pycache__/
+*.pyc
+*.FCBak
+*.FCStd1
