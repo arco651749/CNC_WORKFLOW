@@ -1,5 +1,5 @@
 """
-fc_surface_spiral.py — 在 FreeCAD CAM Job 裡建立「任意曲面 3D 等步距螺旋」精修工序（需 FreeCAD 1.1）
+fc_surface_spiral.py — 在 FreeCAD CAM Job 裡建立「曲面螺旋（surface spiral）」精修工序（需 FreeCAD 1.1）
 
 無頭腳本（freecadcmd）：
     from fc_surface_spiral import add_surface_spiral_op

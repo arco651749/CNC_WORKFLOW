@@ -1,5 +1,5 @@
 """
-fc_dome_spiral.py — 在 FreeCAD CAM Job 裡建立「整顆球面一條螺旋」精修工序（需 FreeCAD 1.1）
+fc_dome_spiral.py — 在 FreeCAD CAM Job 裡建立「整顆球面螺旋（dome spiral）」精修工序（需 FreeCAD 1.1）
 
 無頭腳本（freecadcmd）：
     from fc_dome_spiral import add_dome_spiral_op

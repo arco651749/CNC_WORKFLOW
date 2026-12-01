@@ -311,6 +311,17 @@ def surface_spiral(field, center, scallop=0.005, *, z_floor=None, boundary=None,
             hi = R_[rows, first]; lo = R_[rows, np.maximum(first - 1, 0)]
         rho[fm] = hi
     X = cx + rho * np.cos(phi); Y = cy + rho * np.sin(phi)
+    # 安全網：相鄰兩點 XY 距離 > seg_max 時插點（射線間內插跳很遠時，例如跨過鞍部，直線段會切穿中間的地形）
+    dxy = np.hypot(np.diff(X), np.diff(Y))
+    nins = np.maximum(0, np.ceil(dxy / seg_max).astype(int) - 1)
+    if nins.any():
+        reps = np.append(nins + 1, 1)
+        idx = np.repeat(np.arange(len(X)), reps)
+        frac = np.concatenate([np.arange(k) / k for k in reps[:-1]] + [np.zeros(1)])
+        nxt = np.minimum(idx + 1, len(X) - 1)
+        X = X[idx] + (X[nxt] - X[idx]) * frac; Y = Y[idx] + (Y[nxt] - Y[idx]) * frac
+        slope = slope[idx] + (slope[nxt] - slope[idx]) * frac
+        psi = psi[idx] + (psi[nxt] - psi[idx]) * frac
     Zt = field.tip(X, Y)
 
     # ---- 3. 進給排程（坡度 → β）

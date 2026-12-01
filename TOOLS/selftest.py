@@ -11,6 +11,8 @@ selftest.py — TOOLS 自我測試（以 case01 半球為基準）。需 freecad
   7. surface_spiral.CLField 刀尖高度 vs 解析解（含近垂直壁）
   8. surface_spiral 在小半球上：不入料、到底面、最後等高圈、切向進刀
   9. fc_surface_spiral 從實體面建立 Custom 工序（雙刀 Job）
+ 10. cl_paths.waterline_paths 精確等高線（小半球：球心偏差在 [-0.002, +0.005]，對照 OCL 外偏 0.04~0.35）
+ 11. cl_paths.scallop_paths 多峰（兩峰 + 分離小凸起）：找到所有峰、不入料、到底面、底面不被切低
 """
 import os, sys, math, tempfile, functools
 print = functools.partial(print, flush=True)
@@ -196,5 +198,43 @@ cd = [math.dist((m["p1"][0], m["p1"][1], m["p1"][2] + 3), (20, 20, 10)) - 13 for
 check("fc_surface_spiral F 單位正確、不入料", fs and max(fs) == 900.0 and min(cd) > -0.003,
       f"F max {max(fs) if fs else None}, centre dev min {min(cd):+.4f}")
 App.closeDocument(doc.Name)
+
+# 10. 精確等高線（沿用第 7 項的 R10 半球 CLField）
+from cl_paths import cl_grid, waterline_paths, scallop_paths, ball_envelope
+cgx, cgy, CT = cl_grid(fld, 3, 3, 37, 37, 0.25)
+lw, iw = waterline_paths(fld, cgx, cgy, CT, 18.0, 11.0, 1.0)
+open(tmp, "w").write("(Begin operation: W)\nM6 T2\n" + "\n".join(lw))
+mv, _ = parse_nc(tmp)
+cdw = [math.dist((m["p1"][0], m["p1"][1], m["p1"][2] + 3), (20, 20, 10)) - 13 for m in mv
+       if m["g"] == 1 and abs(m["p1"][2] - round(m["p1"][2])) < 1e-6 and 11 <= m["p1"][2] <= 18]
+check("waterline_paths 球心偏差：不入料 > -0.002、殘料側 < 0.005（同第 7 項高度場精度）",
+      cdw and min(cdw) > -0.002 and max(cdw) < 0.005,
+      f"[{min(cdw):+.5f}, {max(cdw):+.5f}], {iw['levels']} levels")
+
+# 11. 等殘料精修：多峰
+def _bmp(X_, Y_, cx_, cy_, a_, b_, h_):
+    q_ = ((X_ - cx_) / a_) ** 2 + ((Y_ - cy_) / b_) ** 2
+    return np.where(q_ < 1, h_ * (1 - q_) ** 2, 0.0)
+rm = 0.1
+mx_ = -1 + (np.arange(int(62 / rm)) + .5) * rm; my_ = -1 + (np.arange(int(42 / rm)) + .5) * rm
+MX, MY = np.meshgrid(mx_, my_)
+HM = 10 + _bmp(MX, MY, 16, 20, 12, 10, 6) + _bmp(MX, MY, 33, 20, 9, 8, 4) + _bmp(MX, MY, 51, 20, 6, 6, 3)
+gyM, gxM = np.gradient(HM, rm, rm)
+fm = CLField(HM, -1, -1, rm, 3.0, outside_z=0, GX=gxM, GY=gyM)
+sgx, sgy, ST = cl_grid(fm, 0, 0, 60, 40, 0.25)
+lsm, ism = scallop_paths(fm, sgx, sgy, ST, 10.0, 0.01)
+open(tmp, "w").write("(Begin operation: C)\nM6 T2\n" + "\n".join(lsm))
+mv, _ = parse_nc(tmp)
+check("scallop_paths 找到 3 個峰（2 個分離區）", ism["peaks"] == 3 and ism["roots"] == 2, f"peaks {ism['peaks']} roots {ism['roots']}")
+hmm = HeightMap(-1, -1, 61, 41, 30.0, rm)
+feat = HM > 10.001
+hmm.H[:] = np.where(feat, HM + 0.2, HM)
+for m in mv:
+    hmm.carve(m["p0"], m["p1"], Tool("ball", 3.0))
+ev = hmm.H - HM
+check("scallop_paths 不入料、到底面、底面不被切低", ev.min() > -0.01 and abs(min(m["p1"][2] for m in mv if m["g"] == 1) - 10) < 2e-3,
+      f"min err {ev.min():+.4f}")
+check("scallop_paths 曲面都有切到（無 > 0.15 的未加工區）", float((ev[feat] > 0.15).mean()) < 0.001,
+      f"untouched {100 * float((ev[feat] > 0.15).mean()):.3f}%")
 
 print("SELFTEST:", "OK" if not fails else f"NG {fails}")

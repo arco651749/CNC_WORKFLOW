@@ -75,6 +75,20 @@ flowchart TD
 > 本節與第三節是「要用哪一種刀路、什麼時候用、怎麼設定」的完整清單，包含 FreeCAD 內建工序與本專案自製的刀路（`TOOLS/`）。
 > 每一列都標註驗證狀態：**已驗證**＝有案例跑過完整 01 → 02 → 03 閉環；**未驗證**＝只有原理或文獻，用之前先跑閉環。
 
+### 0. 自製刀路名稱總表
+
+文件、GUI 巨集、程式碼一律用下表的名稱（中文名＋英文代號）。
+
+| 中文名 | 英文代號 | 一句話 | GUI 巨集 | 無頭函式（建立工序） | 工序預設名稱 | 刀具 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :-: |
+| **整顆球面螺旋** | dome spiral | 球面從頂點一條螺旋到底（解析解） | `DomeSpiral.FCMacro` | `fc_dome_spiral.add_dome_spiral_op` | `DomeSpiral` | 球刀 |
+| **曲面螺旋** | surface spiral | 單一凸起的自由曲面，從最高點一條 3D 等步距螺旋到底 | `SurfaceSpiral.FCMacro` | `fc_surface_spiral.add_surface_spiral_op` | `SurfaceSpiral` | 球刀 |
+| **等殘料精修** | scallop | 曲面上等間距的環狀刀路，多峰自動分岔合併 | `CLPaths.FCMacro`（方法：等殘料精修） | `fc_cl_paths.add_scallop_op` | `Scallop` | 球刀 |
+| **精確等高線** | exact waterline | 一層一層的等高線，交點精修，沒有 OCL 外偏 | `CLPaths.FCMacro`（方法：精確等高線） | `fc_cl_paths.add_waterline_op` | `ExactWaterline` | 球刀 |
+| **球根清角** | root contour | 平底刀在凸台根部逐層相切，清掉球刀做不出的直角 | （只有無頭） | `analytic_paths.sphere_root_flat_contours` | （案例自訂） | 平底刀 |
+
+> FreeCAD 內建工序照 FreeCAD 原名（`MillFace`、`Adaptive`、`Profile`、`3D Surface`、`Waterline`…）。內建的 `Waterline` 與自製的「精確等高線 exact waterline」是不同的東西。
+
 ### 1. 決策流程
 
 ```mermaid
@@ -87,17 +101,21 @@ flowchart TD
     R2 --> F["精銑"]
     F --> F1["平面：MillFace 精修（T1）"]
     F1 --> F2{"凸台根部是直角？"}
-    F2 -- 是 --> FR["球根/根部清角：平底刀逐層相切（T1）"]
+    F2 -- 是 --> FR["球根清角 root contour：平底刀逐層相切（T1）"]
     F2 -- 否 --> F3
     FR --> F3{"曲面類型？"}
-    F3 -- 球面/球冠 --> FD["dome_spiral（T2）"]
-    F3 -- 單一凸起的自由曲面 --> FS["surface_spiral（T2）"]
-    F3 -- 多峰/凹槽/不規則外框 --> FM["分區後各做 surface_spiral<br/>或 3D Surface ZigZag 交叉（未驗證）"]
+    F3 -- 球面/球冠 --> FD["整顆球面螺旋 dome spiral（T2）"]
+    F3 -- 單一凸起的自由曲面 --> FS["曲面螺旋 surface spiral（T2）"]
+    F3 -- 多峰/不規則外框 --> FM["等殘料精修 scallop（T2）"]
+    F3 -- 凹槽/碗狀 --> FP["3D Surface ZigZag 交叉（未驗證）"]
+    F3 -- 陡壁 > 45° --> FW["精確等高線 exact waterline（T2）<br/>平緩頂部配等殘料精修"]
     F3 -- 細長形 --> FZ["3D Surface ZigZag 沿長邊（未驗證）"]
     FD --> P["外框：Profile 粗 + 精到留肉厚（換回 T1，整支程式最後）"]
     FS --> P
     FM --> P
     FZ --> P
+    FP --> P
+    FW --> P
 ```
 
 ### 2. 標準加工順序（case01 v6 定案）
@@ -139,12 +157,12 @@ flowchart TD
 | 曲面 | 首選 | 次選 / 備註 |
 | :--- | :--- | :--- |
 | **凸球面、半球、球冠** | **`dome_spiral`**（解析，0.2 s，殘料最準） | `surface_spiral` 也可以（結果相當，慢 400 倍）。⚠️ 球面上或附近有孔、溝、文字、牆等其他特徵時**必須**用 `surface_spiral`（`dome_spiral` 不看其他幾何） |
-| **單一凸起的自由曲面**（不對稱凸台、鼓包、殼件頂面） | **`surface_spiral`** | FreeCAD 內建 `3D Surface` Spiral：同條件 > 30 分鐘算不完，且陡坡步距被拉寬 |
-| **多個分離的凸起** | 分區（每個凸起各選面）後各做 `surface_spiral` | 未驗證 |
-| **凹槽、碗狀** | `3D Surface` ZigZag 0° + 90° 交叉 | `surface_spiral` 目前只做「從高處往外」，凹槽模式尚未實作 |
-| **C 形、L 形等不規則外框；中間有孔或島嶼** | 分區，或 `3D Surface` ZigZag 交叉 | 未驗證 |
+| **單一凸起的自由曲面**（不對稱凸台、鼓包、殼件頂面） | **`surface_spiral`**（連續螺旋，符合 Stage 0 預設） | `scallop`：快約 25%（case02 15.0 vs 19.9 min），但每圈之間有一小段沿曲面的連接；FreeCAD 內建 Spiral 同條件 > 30 分鐘算不完 |
+| **多峰（多個凸起，相連或分離）** | **`scallop`**（等殘料精修） | 已驗證 case03：surface_spiral 在這裡殘料 0.30、6.8% 沒切到 |
+| **C 形、L 形等不規則外框；中間有孔或島嶼** | `scallop`（演算法本身支援：距離從所有邊界往內算） | 未驗證：用之前先跑閉環 |
+| **凹槽、碗狀**（中間低於底面） | `3D Surface` ZigZag 0° + 90° 交叉 | `scallop` / `surface_spiral` 目前都只做「高於底面」的凸起 |
 | **細長形** | `3D Surface` ZigZag 沿長邊 | 螺旋可用但繞圈浪費 |
-| **陡壁、公差 ≥ 0.15 mm** | `Waterline`（細 StepDown 0.2~0.5） | OCL 往外偏，只留殘料不過切 |
+| **陡壁（> 45°）** | **精確等高線（exact waterline，`waterline_paths`）**（`CLPaths.FCMacro` 選「精確等高線」） | 已驗證：球心偏差中位數 −0.0003（OCL Waterline +0.13）；平緩頂部另配 scallop |
 | **倒勾** | 3 軸任何刀路都做不到 | 翻面夾持或 4/5 軸 |
 
 > Stage 0 第 3、4 條：沒有特別指定時一律用螺旋，最後在底面等高繞一圈。不管用哪一種，最後都由 Stage 3 的全場高度場判定。
@@ -153,7 +171,7 @@ flowchart TD
 
 兩者都輸出 `Path.Op.Custom` 工序（照常 grbl 後處理、Stage 2/3 驗證），共通功能：**切向進刀／退刀**（1/4 圓弧著陸，不垂直插入頂點）、**頂點降速**（`F·clamp(sin β / sin β_ref, min, 1)`，β = 刀軸與接觸點法向夾角）、**最後等高繞一圈**、**F 自動換成 mm/s**（Gotcha 16）。
 
-#### `dome_spiral`：整顆球面一條螺旋
+#### `dome_spiral`：整顆球面螺旋（dome spiral）
 
 - **GUI**：在 Job 模型上點選球面 → 執行 `TOOLS/macros/DomeSpiral.FCMacro` → 對話框（球刀、殘料、降速、進退刀半徑、最後等高圈）→ OK。
 - **無頭**：
@@ -165,7 +183,7 @@ flowchart TD
 - **限制**：只接受凸、向上、球面下緣不低於球心（無倒勾）的球面；**不看模型其他幾何**。完整清單見本節第 5 小節。
 - **驗證**：case01 v5/v6 ALL PASS，殘料 0.0054 mm，T2 精修 20.7 → 14.0 min。
 
-#### `surface_spiral`：任意曲面 3D 等步距螺旋
+#### `surface_spiral`：曲面螺旋（surface spiral）
 
 - **GUI**：在 Job 模型上點選曲面（Ctrl 可多選）→ 執行 `TOOLS/macros/SurfaceSpiral.FCMacro` → 對話框（球刀、殘料、底面高度、最後等高圈、解析度 0 = 自動）→ OK（約 1 分鐘，期間 FreeCAD 沒有回應）。
 - **無頭**：
@@ -177,6 +195,22 @@ flowchart TD
 - **參數**（預設值）：`scallop 0.005`（3D 步距 = √(8·h·r)，平面公式，凸面偏保守、凹面略大）、`res "auto"`（0.1 mm；選取面有 > 70° 陡壁時改 0.05 mm）、`deflection 0.002`（過切精度約等於此值）、`n_rays 180`、`center` / `z_floor` 可手動指定。
 - **限制**：中心要在凸起頂部，從中心往外每個方向都是「先高後低」；分離的多個凸起、凹槽、射線會穿出又穿回的外框要分區；三角化約需 3 GB 記憶體（Gotcha 19）。完整清單見本節第 5 小節。
 - **驗證**：`claude_case02/README.md`：自由曲面零過切、殘料 ≤ 0.009 mm、周圍底面未被切低；半球結果與 `dome_spiral` 相當。
+
+#### 等殘料精修（`scallop`）與精確等高線（exact waterline）：`cl_paths`
+
+- **原理**：先在選取範圍算出 CL 高度格點（預設 0.2 mm，對齊設計高度場格中心）。
+  - `scallop`：從底緣（刀尖碰到底面的那一圈）往內算「零件表面上的測地距離」（距離量在球刀與工件的接觸點上，凹面不會被拉寬），取每隔 3D 步距的等距線當刀路。每個峰各自往內收、峰與峰之間自動分岔／合併；排序是每個峰由頂往下、分岔處先各自做完、合併後再往下，最後一圈是底緣等高圈。相鄰迴圈沿曲面連接（每點重新投影，不入料），只有跨到遠處的分支才抬刀。
+  - `waterline`：每一層 CL 格點取等高線，交點用精確刀尖查詢精修（regula falsi），由上往下一層一層。
+- **GUI**：選曲面（可 Ctrl 多選）→ 執行 `TOOLS/macros/CLPaths.FCMacro` → 選方法「等殘料精修」或「精確等高線」→ 參數 → OK（約 1~3 分鐘）。完成後報告視窗會顯示圈數、時間、抬刀次數與**球刀碰不到的比例**；超過 0.5% 會跳提示（需要更小的刀或平底刀清角）。
+- **無頭**：
+  ```python
+  from fc_cl_paths import add_scallop_op, add_waterline_op
+  op, info = add_scallop_op(job, tc2, model, ["Face3"], scallop=0.005, name="T2_Scallop")
+  op, info = add_waterline_op(job, tc2, model, ["Face7"], dz=0.25, z_top=30.0, z_bottom=12.7, name="T2_ExactWaterline")
+  ```
+- **參數**（預設值）：`scallop 0.005`、`z_floor "auto"`（選取面最低 Z）、`g 0.2`（CL 格點）、`res "auto"`、`deflection 0.002`；等高線 `dz 0.25`、`z_top`（預設 = 最高點 − dz）、`z_bottom "auto"`。共用 `apex_slowdown`、`lead_radius`、`climb`。
+- **回傳** `info["unreachable_pct"]`：球刀走遍所有位置後仍高於設計面 0.01 mm 以上的面積比例（凹面曲率半徑 < 刀具半徑、根部直角）＝殘料加工的偵測依據。
+- **驗證**（`claude_case02/README.md`）：多峰 case03 殘料 p99 0.006、15.6 min（surface_spiral 28.1 min 且 6.8% 沒切到）；自由曲面 case02 p99 0.0056、15.0 min；半球 p99 0.0053、12.8 min；精確等高線球心偏差 p99 +0.0006（OCL +0.31），45~75° 殘料 0.003~0.004（OCL 0.15~0.20）。
 
 #### 參數怎麼選
 
@@ -217,9 +251,9 @@ flowchart TD
 
 | 情況 | 原因 | 改用 |
 | :--- | :--- | :--- |
-| 多個分離的凸起 | 螺旋從一個頂點往外，越過谷底再爬上另一座山，步距亂掉 | 分區，每個凸起各做一次 |
+| 多個凸起（相連或分離） | 螺旋從一個頂點往外，越過鞍部再爬上另一座山，步距亂掉（case03 實測 6.8% 沒切到） | **`scallop`** |
 | 凹槽、碗狀 | 目前只做「從高處往外」 | 3D Surface ZigZag 交叉 |
-| C 形、L 形外框；中間有孔或島嶼 | 射線從中心出去會穿出又穿回 | 分區，或 ZigZag |
+| C 形、L 形外框；中間有孔或島嶼 | 射線從中心出去會穿出又穿回 | `scallop`（未驗證），或分區 |
 | 小於約 0.3 mm 的細節（刻字、紋路、極小圓角） | 高度場解析度 0.1／0.05 mm，細節被抹平 | 另用小刀 |
 | 尖銳稜線、折角 | 步距公式假設曲面平滑，稜線處殘料偏大 | 稜線兩側分區 |
 | 凹面曲率大的區域 | 平面步距公式在凹面偏寬，殘料超過目標（case02 緩坡凹區 0.009 對目標 0.005） | 把 `scallop` 設小，由 Stage 3 確認 |
@@ -227,6 +261,16 @@ flowchart TD
 | 很大的零件（例如 300 × 300 mm） | 高度場與三角化吃記憶體（80 × 80 已約 3 GB），計算時間變長 | 分區 |
 | 過切公差要求 < 約 0.005 mm | 精度上限受三角化弦高 0.002 限制 | 球面用 `dome_spiral`，其他另外驗證 |
 | 當粗銑用 | 進刀弧從曲面上方約 3 mm 的空中著陸，假設前工序只留薄薄一層（0.3 mm） | 先用 Adaptive 粗銑 |
+
+#### `scallop` / 精確等高線不適用
+
+| 情況 | 原因 | 改用 |
+| :--- | :--- | :--- |
+| 凹槽、碗狀（中間低於底面） | 範圍定義為「刀尖高於 z_floor」，目前只做凸起 | 3D Surface ZigZag 交叉 |
+| 需要「完全連續、零連接」的刀路 | `scallop` 是一圈一圈的封閉迴圈，圈與圈之間有一小段沿曲面的連接（會留極淺的接痕） | 單一凸起用 `surface_spiral` |
+| 球刀碰不到的區域（凹面半徑 < 刀具半徑、根部直角） | 物理限制，任何球刀路徑都一樣；`info["unreachable_pct"]` 會標出比例 | 更小的刀，或平底刀清角 |
+| 很大或曲率很大的零件 | CL 格點與高度場吃記憶體與時間（case03 多峰約 10 GB、170 s） | 分區、加大 `g`，或分批 |
+| `waterline` 用在平緩區 | 等高線在平緩處層距在曲面上被拉很寬 | 平緩區用 `scallop`（Steep & Shallow 組合尚未自動化） |
 
 #### 兩者共通的限制
 
@@ -266,6 +310,7 @@ flowchart TD
      | 解析曲面（球、圓柱、圓錐、圓環），公差 `< 0.05 mm` | 改用 `Path.Op.Custom` 解析刀路，例如球面：球心走半徑 `R + r_tool` 的球面螺旋，`θ` 每圈遞減 `Δθ = s / R`，其中 `s = √(8h / (1/r_tool + 1/R))`（h 為目標殘料高）。可參考 `claude_case01/analytic_paths.py` | **已實測**：殘料 `0.016 mm`、零過切 |
      | 自由曲面（無公式），公差 `< 0.05 mm` | 候選 A：`3D Surface` 兩道交叉（`CutPatternAngle` `0°` + `90°`），步距縮到 `3~4%`。Drop-Cutter 實測精準（上半球殘料 `≤ 0.008 mm`），但陡壁處步距會拉寬，殘料需由 Stage 3 確認<br>候選 B：Waterline 精修後，再用 Stage 3 找出殘料超標的區域，只在那些區域補一道 `3D Surface` | **未實測**：用之前先跑 01 → 02 → 03 確認 |
      | 不確定是哪一種 | 先跑一次 Waterline，用 Stage 3 的半徑環／分區報告看實際殘料，再決定 | — |
+     | **任何曲面、要用等高線**（2026-12 新增） | 改用 `cl_paths.waterline_paths`（`CLPaths.FCMacro`「精確等高線」）：交點以精確刀尖查詢精修，沒有 OCL 外偏 | **已實測**：半球球心偏差 p99 +0.0006（OCL +0.31） |
 
    - **不要靠縮小 `SampleInterval` 硬壓**：`0.25 → 0.1` 只改善約一半，計算時間卻變 6 倍。
 7. **球刀做不出凸台根部直角**：
@@ -379,7 +424,10 @@ sys.path.insert(0, os.path.join(HERE, "..", "TOOLS"))
 | `analytic_paths.py` | 否 | 1 | 解析刀路，產生的 G-code 塞進 `Path.Op.Custom`（務必 `feed_units="mm/s"`，見 Gotcha 16）：<br>`sphere_spiral`（球面螺旋，等 3D 步距、零提刀；只做部分球帶時用）<br>`sphere_root_flat_contours`（平底刀球根清角）<br>`scallop_stepover`（殘料高度反推步距）<br>`sphere_center_deviation`（診斷球刀刀位偏差，例如 OCL Waterline）。 |
 | `dome_spiral.py` | 否 | 1 | `dome_spiral(sphere, tool_r, scallop, ...)`：**整顆凸球面一條螺旋**（頂點 → 底面），含：<br>切向進刀（在切線／法向平面走 1/4 圓弧著陸，不垂直插入頂點）與切向退刀<br>頂點降速：`F·clamp(sin β / sin β_ref, min_feed_ratio, 1)`，β = 刀軸與接觸點法向夾角（越近頂點有效切速越接近 0）<br>`info` 回傳步距、圈數、G1 長度、含降速的工時估算。也可當 CLI 直接輸出 `.nc`。 |
 | `fc_dome_spiral.py` | 是 | 1 | `add_dome_spiral_op(job, tc, base=model, face="FaceN", scallop=...)`：從球面自動讀球心／半徑／底面，在 Job 中建立 Custom 工序（F 自動 ÷60、自動處理無頭雙刀問題）。<br>`sphere_from_face(face)`：只接受凸、向上、無倒勾的球面。 |
-| `surface_spiral.py` | 否 | 1 | `CLField`：設計高度場上的球刀 drop-cutter（向量化；每格帶三角面斜率做平面片接觸，陡壁不低估）。<br>`surface_spiral(field, center, scallop, z_floor=, boundary=)`：任意曲面 3D 等步距螺旋（CL 弧長等距、u 正規化讓所有方向同時到底、最後等高圈、切向進退刀、頂點降速）。 |
+| `surface_spiral.py` | 否 | 1 | `CLField`：設計高度場上的球刀 drop-cutter（向量化；每格帶三角面斜率做平面片接觸，陡壁不低估）。<br>`surface_spiral(field, center, scallop, z_floor=, boundary=)`：曲面螺旋（surface spiral）（CL 弧長等距、u 正規化讓所有方向同時到底、最後等高圈、切向進退刀、頂點降速）。 |
+| `cl_paths.py` | 否 | 1 | CL 高度格點上的精修刀路：`cl_grid`、`contours`（marching squares + 交點精修 + 串成迴圈）、`waterline_paths`（精確等高線）、`scallop_paths`（接觸點等殘料精修，多峰自動分岔合併）、`geodesic_distance`（16 鄰域 Dijkstra）、`ball_envelope`（球刀可達性 / 殘料區偵測）。 |
+| `fc_cl_paths.py` | 是 | 1 | `add_scallop_op(...)`、`add_waterline_op(...)`：從選取面建 Custom 工序；回傳 `unreachable_pct`（球刀碰不到的比例）。 |
+| `macros/CLPaths.FCMacro` | 是（GUI） | 1 | GUI 巨集：選曲面 → 方法（等殘料 / 精確等高線）→ 參數 → 新增工序；球刀碰不到 > 0.5% 時提示。 |
 | `fc_surface_spiral.py` | 是 | 1 | `add_surface_spiral_op(job, tc, base, faces, scallop=...)`：自動取選取面的最高點當中心、最低 Z 當底面、外框當邊界；用整個模型建高度場（不撞選取面以外的幾何），建立 Custom 工序。 |
 | `macros/SurfaceSpiral.FCMacro` | 是（GUI） | 1 | GUI 巨集：選一個或多個曲面 → 對話框（球刀、殘料、底面高度、最後等高圈、解析度）→ 新增工序。 |
 | `macros/DomeSpiral.FCMacro` | 是（GUI） | 1 | GUI 巨集：在 Job 模型上點選球面 → 執行 → 對話框選球刀與參數 → 新增工序。可直接從 repo 執行；複製到使用者巨集資料夾時，請把檔頭 `TOOLS_DIR` 改成 repo 的 `TOOLS` 路徑。 |
@@ -439,3 +487,9 @@ RC.write_result("stage3.json", gate)
     - 以極座標建的 B-spline（中心一整列控制點收斂成一點），`tessellate(0.005)` 就用掉 3 GB、0.002 記憶體不足。
     - 自由曲面請用矩形參數域、無退化邊的 B-spline（見 `claude_case02/freeform_model.py`）；同樣大小 0.002 只要 33 s、22 萬面。
     - deflection 0.002 的三角化仍需約 3 GB，**不要同時跑兩個這種流程**。
+20. **自訂刀路的直線段一定要限長並重新投影**：
+    - `surface_spiral` 在多峰曲面上，相鄰射線一條越過鞍部、一條沒有，內插出的刀位跳很遠，直線 G1 切穿中間的地形（實測過切 0.051 mm）。
+    - 解法：任何相鄰刀位 XY 距離 > 0.4 mm 就插點並以 `CLField.tip` 重新投影（已加入 `surface_spiral`；`cl_paths` 的迴圈與連接段本來就 ≤ 0.4 mm 且逐點投影）。
+21. **比較兩個高度場時，取樣點必須是同一點**：
+    - 可達性判定曾把 0.2 mm 格點的包絡拿去和「最近的 0.1 mm 格中心」比；兩點最多差 0.07 mm，60° 坡上高度就差 0.12 mm，結果把 36% 的面誤判成球刀碰不到。
+    - 解法：CL 格點對齊設計高度場的格中心、間距取整數倍（`fc_cl_paths` 已改）。

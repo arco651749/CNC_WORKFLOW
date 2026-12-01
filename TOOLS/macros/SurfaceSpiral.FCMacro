@@ -51,7 +51,7 @@ def _find_job(obj):
 class Dialog(QtWidgets.QDialog):
     def __init__(self, job, reg, faces):
         super().__init__(Gui.getMainWindow())
-        self.setWindowTitle("Surface Spiral 曲面螺旋精修")
+        self.setWindowTitle("曲面螺旋（surface spiral）")
         lay = QtWidgets.QFormLayout(self)
         c = reg["center"]
         lay.addRow(QtWidgets.QLabel(f"曲面 {', '.join(faces)}\n最高點 ({c[0]:.2f}, {c[1]:.2f}, {reg['z_top']:.3f}) = 螺旋中心"))

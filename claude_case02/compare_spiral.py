@@ -4,7 +4,9 @@ compare_spiral.py — 螺旋精修方法比較（需 freecadcmd）
 用法: freecadcmd compare_spiral.py hemi|freeform [方法 ...]
   方法省略 = 該案例全部方法；每個方法的結果存成 out/cmp_<case>_<method>.json，最後彙整所有已完成的結果
   hemi     : case01 的 R25 半球（解析解可對照）：dome_spiral / surface_spiral / FreeCAD 內建 3D Surface Spiral
-  freeform : case02 自由曲面凸起：surface_spiral / FreeCAD 內建 3D Surface Spiral
+  freeform : case02 自由曲面凸起：surface_spiral / FreeCAD 內建 3D Surface Spiral / 等殘料精修（scallop）
+  multipeak: case03 多峰（兩峰鞍部相連 + 分離小凸起）：scallop / surface_spiral
+  hemi 另有 waterline（cl_paths 精確等高線）與 ocl_waterline（FreeCAD 內建 OCL Waterline）：比較球心偏差
 
 公平條件：同一模型、同一把 Ø6 球刀（F900 / 下刀 F300）、同一殘料目標（3D 步距 √(8·0.005·3) = 0.346 mm；
 內建 Spiral 的 StepOver 設成同樣的 XY 間距），同一份半精加工毛坯（曲面上留 0.3 mm，底面已完成），
@@ -37,12 +39,17 @@ if CASE == "hemi":
     box = Part.makeBox(80, 80, 10)
     hemi = Part.makeSphere(25, App.Vector(40, 40, 10), App.Vector(0, 0, 1), 0, 90)
     shape = box.fuse(hemi).removeSplitter()
-    ALL = ["dome", "surface", "builtin"]
+    ALL = ["dome", "surface", "builtin", "scallop", "waterline", "ocl_waterline"]
     XY = (-1.0, -1.0, 81.0, 81.0)
+elif CASE == "multipeak":
+    import freeform_model as FM
+    shape = FM.make_part(height_fn=FM.height_multipeak)
+    ALL = ["scallop", "surface"]
+    XY = (-1.0, -1.0, 101.0, 81.0)
 else:
     import freeform_model as FM
     shape = FM.make_part()
-    ALL = ["surface", "builtin"]
+    ALL = ["surface", "builtin", "scallop"]
     XY = (-1.0, -1.0, 101.0, 81.0)
 Z_FLOOR = 10.0
 METHODS = ARGS[1:] or ALL
@@ -71,6 +78,23 @@ for meth in METHODS:
     if meth == "dome":
         from fc_dome_spiral import add_dome_spiral_op
         op, info = add_dome_spiral_op(job, tc, base=model, face=fname, scallop=SCALLOP, name="M_dome")
+    elif meth == "scallop":
+        from fc_cl_paths import add_scallop_op
+        op, info = add_scallop_op(job, tc, model, [fname], name="M_scallop", scallop=SCALLOP)
+    elif meth == "waterline":
+        from fc_cl_paths import add_waterline_op
+        op, info = add_waterline_op(job, tc, model, [fname], name="M_waterline", dz=0.25, z_top=30.0, z_bottom=12.7)
+    elif meth == "ocl_waterline":
+        import Path.Op.Waterline as OpWaterline
+        with using_tc(tc):
+            op = OpWaterline.Create("M_ocl_waterline", parentJob=job)
+        op.ToolController = tc
+        op.Base = [(model, [fname])]
+        op.Algorithm = "OCL Dropcutter"; op.LayerMode = "Multi-pass"
+        op.BoundaryAdjustment = 0.0; op.SampleInterval = 0.25; op.CutMode = "Climb"; op.OptimizeLinearPaths = True
+        clear_expr(op)
+        op.StartDepth = 30.0; op.FinalDepth = 12.7; op.StepDown = 0.25
+        timed_recompute(op)
     elif meth == "surface":
         from fc_surface_spiral import add_surface_spiral_op
         op, info = add_surface_spiral_op(job, tc, model, [fname], name="M_surface", scallop=SCALLOP,
@@ -120,6 +144,23 @@ if CASE == "hemi":
 else:
     normal_fn = None
 
+# 球刀可達性：用設計高度場建 CLField → CL 格點 → 球刀包絡；包絡高於設計 > 0.01 的格點 = 球刀碰不到（需更小的刀）
+from surface_spiral import CLField
+from cl_paths import cl_grid, ball_envelope
+t = time.time()
+gyT, gxT = np.gradient(TGT, res, res)
+fld = CLField(TGT, XY[0], XY[1], res, R_TOOL, outside_z=0.0, GX=gxT, GY=gyT)
+cgx, cgy, CT = cl_grid(fld, xs[0], ys[0], xs[-1], ys[-1], 2 * res)        # 節點 = 每隔一格的格中心
+ENV = ball_envelope(cgx, cgy, CT, R_TOOL)
+unr_c = (ENV - TGT[::2, ::2][:ENV.shape[0], :ENV.shape[1]]) > 0.01        # 同一點比較
+ii = np.clip(np.round((X - cgx[0]) / (2 * res)).astype(int), 0, len(cgx) - 1)
+jj = np.clip(np.round((Y - cgy[0]) / (2 * res)).astype(int), 0, len(cgy) - 1)
+UNR = feature & unr_c[jj, ii]
+NEAR = UNR.copy()
+for _ in range(10):                                     # 碰不到區外 1 mm 的過渡帶
+    n2 = NEAR.copy(); n2[1:] |= NEAR[:-1]; n2[:-1] |= NEAR[1:]; n2[:, 1:] |= NEAR[:, :-1]; n2[:, :-1] |= NEAR[:, 1:]; NEAR = n2
+print(f"reachability map {time.time() - t:.1f}s: unreachable {100 * UNR[feature].mean():.2f}% of the surface")
+
 for meth, R in results.items():
     mv, _ = parse_nc(R["nc"])
     hm = HeightMap(XY[0], XY[1], XY[2], XY[3], 40.0, res)
@@ -162,6 +203,18 @@ for meth, R in results.items():
         if mm.sum() > 20:
             by_slope[f"{lo}-{hi}"] = dict(cells=int(mm.sum()), max=round(float(e[mm].max()), 4),
                                           p99=round(float(np.percentile(e[mm], 99)), 4))
+    rc = ok & ~UNR; far = rc & ~NEAR
+    R["reachable"] = dict(unreachable_pct=round(100 * float(UNR[feature].mean()), 2),
+                          residual_max=round(float(e[rc].max()), 4) if rc.any() else None,
+                          p99=round(float(np.percentile(e[rc], 99)), 4) if rc.any() else None,
+                          area_gt_0_01=round(100 * float((e[rc] > 0.01).mean()), 2) if rc.any() else None,
+                          far_residual_max=round(float(e[far].max()), 4) if far.any() else None,
+                          far_p99=round(float(np.percentile(e[far], 99)), 4) if far.any() else None)
+    if CASE == "hemi" and "waterline" in meth:
+        cd = [math.sqrt((m["p1"][0] - 40) ** 2 + (m["p1"][1] - 40) ** 2 + (m["p1"][2] + 3 - 10) ** 2) - 28
+              for m in mv if m["tool"] == 2 and m["g"] == 1 and 12.7 <= m["p1"][2] <= 30.0]
+        R["ball_centre_dev"] = [round(min(cd), 5), round(max(cd), 5)] if cd else None
+        print(f"  {meth:8s} ball-centre deviation from R28 sphere: {R['ball_centre_dev']}")
     R.update(g1_mm=round(L, 1), est_min=round(tmin, 2), g1_mm_on_feature=round(Lf, 1), est_min_on_feature=round(tf, 2), minZ=round(minZ, 4), rapid_gouges=gouges,
              overcut_min=round(float(e[ok].min()), 4), residual_max=round(float(e[ok].max()), 4),
              area_gt_0_01=round(100 * float((e[ok] > 0.01).mean()), 2), area_gt_0_03=round(100 * float((e[ok] > 0.03).mean()), 2),
@@ -173,6 +226,9 @@ for meth, R in results.items():
     print(f"  {meth:8s} est {R['est_min']:6.2f} min (on feature {R['est_min_on_feature']:6.2f})  G1 {R['g1_mm']:8.0f} mm  compute {R['compute_secs']:6.1f}s  "
           f"minZ {R['minZ']:.3f}  overcut {R['overcut_min']:+.4f}  residual max {R['residual_max']:+.4f}  "
           f">0.01 {R['area_gt_0_01']}%  >0.03 {R['area_gt_0_03']}%  untouched {R['untouched_pct']}%  gouges {gouges}")
+    rr = R["reachable"]
+    print(f"           reachable zone: residual max {rr['residual_max']}  p99 {rr['p99']}  >0.01 {rr['area_gt_0_01']}%   "
+          f">1 mm from unreachable: max {rr['far_residual_max']}  p99 {rr['far_p99']}   (unreachable {rr['unreachable_pct']}%)")
     print(f"           floor (around the surface): min {floor_min:+.4f}  cells < -0.010: {floor_bad}"
           + (f" at {floor_at}" if floor_at else "") + f"   => {R['verdict']}")
     for k, v in by_slope.items():

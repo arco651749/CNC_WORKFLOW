@@ -27,14 +27,30 @@ def height(x, y):
     return FLOOR + 20.0 * w1 + 6.0 * w2 + 0.8 * math.sin(x / 4.0) * math.cos(y / 5.0) * w1
 
 
-def make_part(step=1.6):
+def _bump(x, y, cx, cy, a, b, h, ang=0.0):
+    c, s = math.cos(math.radians(ang)), math.sin(math.radians(ang))
+    dx, dy = x - cx, y - cy
+    u = (dx * c + dy * s) / a; v = (-dx * s + dy * c) / b
+    q = u * u + v * v
+    return h * (1 - q) ** 2 if q < 1 else 0.0
+
+
+def height_multipeak(x, y):
+    """case03：兩個以鞍部相連的凸起（鞍部約 z 15）＋ 一個分離的小凸起。
+    凸起與底面的凹形過渡半徑約 1~2 mm（< R3 球刀）→ 有一圈球刀碰不到的殘料區，用來驗證可達性判定。"""
+    return (FLOOR + _bump(x, y, 34, 42, 22, 17, 20, 15) + _bump(x, y, 64, 40, 18, 15, 14, -10)
+            + _bump(x, y, 84, 12, 9, 7, 6))
+
+
+def make_part(step=1.6, height_fn=None):
     """自由曲面直接由控制網格定義（B-spline，degree 3，矩形參數域、無極點）：控制點 = height() 在規則網格上的值。
     凸起以外的控制點全部剛好 z = 10，所以那一區的曲面「精確」是平面 z = 10（B-spline 單位分割）。
     零件 = 長方體被「曲面往上擠出」切掉；曲面比長方體大一圈，避免共面布林運算。
     （試過橢圓極座標 + 中心極點的做法：OCC 三角化在 deflection 0.005 就吃掉 3 GB，0.002 記憶體不足。）"""
     x0, y0, x1, y1 = -3.2, -3.2, 103.2, 83.2
     nx, ny = int(round((x1 - x0) / step)) + 1, int(round((y1 - y0) / step)) + 1
-    poles = [[App.Vector(x0 + i * step, y0 + j * step, height(x0 + i * step, y0 + j * step)) for j in range(ny)]
+    hf = height_fn or height
+    poles = [[App.Vector(x0 + i * step, y0 + j * step, hf(x0 + i * step, y0 + j * step)) for j in range(ny)]
              for i in range(nx)]
 
     def kn(n):

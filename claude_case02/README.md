@@ -1,4 +1,10 @@
-# case02：任意曲面螺旋精修（`TOOLS/surface_spiral.py`）驗證
+# case02 / case03：自製曲面精修刀路驗證（曲面螺旋、等殘料精修、精確等高線）
+
+> 2026-12 第二輪：新增 `TOOLS/cl_paths.py`（等殘料精修 scallop、精確等高線 exact waterline）與多峰測試件 case03，見第 4~6 節。
+
+---
+
+## 第一輪：曲面螺旋 surface spiral（`TOOLS/surface_spiral.py`）
 
 **結論**：`surface_spiral` 在解析半球上與 `dome_spiral`（解析解）結果相當，在自由曲面（B-spline，最陡 60°、有凹區）上也全區零過切、殘料 ≤ 0.009 mm、走到底面、最後等高圈。
 FreeCAD 內建 `3D Surface` Spiral 在同條件下 **算不完**（半球 > 57 分鐘、自由曲面 > 31 分鐘時中止），無法比較精度。
@@ -59,8 +65,53 @@ FreeCAD 內建 `3D Surface` Spiral 在同條件下 **算不完**（半球 > 57 �
 4. **計算 45 s → 25 s**：由近到遠剪枝、批次查詢；高度場三角化點陣化 20 s → 2.4 s（向量化）。
 5. **有極點的 B-spline 讓 OCC 三角化吃光記憶體** → 測試件改用矩形參數域。
 
+## 4. 多峰（case03）：`scallop` vs `surface_spiral`
+
+模型：`freeform_model.height_multipeak` —— 兩個以鞍部相連的凸起（主峰高 20、副峰高 14，鞍部約 z 15）＋ 一個分離的小凸起，B-spline 控制網格建模。
+
+| | 等殘料精修（`scallop`） | `surface_spiral`（單一中心） |
+| :--- | :--- | :--- |
+| 找到的峰 / 分離區 | 3 峰（兩區） | —（只從一個中心出發） |
+| 殘料最大 / p99 | **0.025 / 0.006** | 0.300 / 0.300 |
+| 殘料 > 0.01 的面積 | **0.13 %** | 11.7 % |
+| 沒切到（> 0.25） | **0 %** | 6.8 % |
+| 估算加工時間 | **15.6 min** | 28.1 min |
+| 過切 / 周圍底面 | −0.0025 / 未切低 | −0.0026 / 未切低 |
+| 刀路計算 | 166 s | 27 s |
+| 球刀碰不到的比例 | 0.55 % | 同左（同一模型） |
+
+## 5. `scallop` 在 case02 自由曲面與半球上
+
+| | 自由曲面：`scallop` | 自由曲面：`surface_spiral` | 半球：`scallop` | 半球：`dome_spiral` |
+| :--- | :--- | :--- | :--- | :--- |
+| 估算加工時間 | **15.0 min** | 19.9 min | **12.8 min** | 14.0 min |
+| 殘料最大 / p99（可達區） | 0.022 / 0.0056 | 0.009 / — | 0.039 / 0.0053 | 0.0054 / — |
+| 過切 | −0.0022 | −0.0033 | −0.0014 | −0.0025 |
+| 刀路計算 | 51 s | 52 s | 77 s | 0.2 s |
+
+`scallop` 把間距量在「接觸點」上：凸面上刀心間距可以比接觸點間距大（R+r 對 R），所以圈數比 `surface_spiral`（量在刀心曲面）少、時間短；最大殘料略高（局部 0.02，p99 仍約 0.005）。半球上的 0.039 在球根附近（球刀碰不到的區域旁 1 mm 內；離開這帶最大 0.015）。
+
+## 6. 精確等高線 vs FreeCAD OCL Waterline（半球 z 12.7 → 30，dz 0.25）
+
+| | `cl_paths.waterline_paths` | FreeCAD `Waterline`（OCL Dropcutter，SampleInterval 0.25） |
+| :--- | :--- | :--- |
+| 球心到球心距離 − 28（中位數 / p99） | **−0.0003 / +0.0006** | +0.132 / +0.308 |
+| 殘料 45~60° / 60~75° | **0.004 / 0.003** | 0.198 / 0.151 |
+| 估算加工時間 | 11.6 min | 17.3 min |
+| 刀路計算 | 132 s（陡壁自動用 0.05 mm 高度場） | 57 s |
+
+（等高線只做 z 12.7~30 的陡壁；平緩頂部留給 scallop，所以 0~45° 的殘料不列。）
+
+## 7. 第二輪開發中解決的問題（已寫入 FreeCAD_CNC_Workflow.md Gotcha 20、21）
+
+1. **凹面處步距被拉寬** → 測地距離改量在接觸點（球心 − r·法向）上：可達區 > 0.01 的面積 3.1 % → 1.8 %。
+2. **峰頂最後一圈碎成 2~3 個小迴圈、之間抬刀** → 距離 ≤ 3 倍步距的迴圈一律沿曲面連接。
+3. **`surface_spiral` 在多峰上直線段切穿鞍部（過切 0.051）** → 相鄰刀位 > 0.4 mm 插點並重新投影。
+4. **可達性誤判（36 %）** → CL 格點對齊設計高度場格中心，在同一點比較。
+5. **底緣等高線跑出格點邊界時迴圈被丟掉** → 改為直接報錯，要求加大格點範圍。
+
 ## 檔案
 
-- `freeform_model.py`：自由曲面測試件
-- `compare_spiral.py`：比較腳本（結果在 `out/`，已 gitignore：`cmp_*.json`、`cmp_*.nc`、誤差圖 `cmp_*.png`）
-- GUI 巨集：`TOOLS/macros/SurfaceSpiral.FCMacro`（已在 FreeCAD 1.1.3 GUI 對本模型實測）
+- `freeform_model.py`：自由曲面測試件（`height` = case02、`height_multipeak` = case03）
+- `compare_spiral.py`：比較腳本，`hemi | freeform | multipeak [方法...]`；方法：`dome`、`surface`、`builtin`、`scallop`、`waterline`、`ocl_waterline`（結果在 `out/`，已 gitignore）
+- GUI 巨集：`TOOLS/macros/SurfaceSpiral.FCMacro`、`TOOLS/macros/CLPaths.FCMacro`（都已在 FreeCAD 1.1.3 GUI 對 case02 實測）
