@@ -8,6 +8,9 @@ selftest.py — TOOLS 自我測試（以 case01 半球為基準）。需 freecad
   4. gcode_parser 圓弧插補弦高
   5. dome_spiral 整顆球面螺旋（刀位、切向進刀、頂點降速、F 單位、高度場殘料）
   6. fc_dome_spiral 在雙刀 Job 中建立 Custom 工序，後處理後 F 單位正確
+  7. surface_spiral.CLField 刀尖高度 vs 解析解（含近垂直壁）
+  8. surface_spiral 在小半球上：不入料、到底面、最後等高圈、切向進刀
+  9. fc_surface_spiral 從實體面建立 Custom 工序（雙刀 Job）
 """
 import os, sys, math, tempfile, functools
 print = functools.partial(print, flush=True)
@@ -133,6 +136,65 @@ post_grbl(job, ncp)
 mv, _ = parse_nc(ncp)
 fs = [m["f"] for m in mv if m["g"] == 1 and m["op"] == "DomeSpiral" and m["f"]]
 check("fc_dome_spiral 後處理 F 單位正確", fs and max(fs) == 900.0 and min(fs) == 300.0, f"F [{min(fs) if fs else None}, {max(fs) if fs else None}]")
+App.closeDocument(doc.Name)
+
+# 7. CLField 刀尖高度（R10 半球，含近垂直壁）
+from surface_spiral import CLField, surface_spiral
+rs = 0.1
+gx_ = -1 + (np.arange(int(42 / rs)) + .5) * rs
+Gx, Gy = np.meshgrid(gx_, gx_)
+q2 = (Gx - 20) ** 2 + (Gy - 20) ** 2
+Hs = np.where(q2 < 100, 10 + np.sqrt(np.clip(100 - q2, 0, None)), 10.0)
+qq = np.sqrt(np.clip(100 - q2, 1e-6, None))
+GX_ = np.where(q2 < 100, -(Gx - 20) / qq, 0.0); GY_ = np.where(q2 < 100, -(Gy - 20) / qq, 0.0)
+gm = np.hypot(GX_, GY_); sc = np.where(gm > 60, 60 / np.maximum(gm, 1e-9), 1.0)
+fld = CLField(Hs, -1, -1, rs, 3.0, outside_z=0, GX=GX_ * sc, GY=GY_ * sc)
+rng = np.random.default_rng(1)
+rq = np.sqrt(rng.random(3000)) * 12.9; aq = rng.random(3000) * 2 * np.pi
+xq, yq = 20 + rq * np.cos(aq), 20 + rq * np.sin(aq)
+exact = np.where(rq < 13, 10 + np.sqrt(np.clip(169 - rq ** 2, 0, None)) - 3, 10.0)
+exact = np.maximum(exact, 10.0)
+dz = fld.tip(xq, yq) - exact
+reach = rq < 13 * math.cos(math.radians(15))          # 接觸點仰角 > 15°（近垂直壁的最邊緣不比上限）
+check("CLField 刀尖高度：全區不低估（不過切）", dz.min() > -0.002, f"min diff {dz.min():+.4f}")
+dn = dz * np.sqrt(np.clip(1 - (rq / 13) ** 2, 0, 1))       # 垂直誤差 → 法向（球心）誤差
+check("CLField 刀尖高度：可達區法向誤差 < 0.005", np.abs(dn[reach]).max() < 0.005, f"normal diff [{dn[reach].min():+.4f}, {dn[reach].max():+.4f}]")
+
+# 8. surface_spiral 小半球：不入料、到底、最後等高圈、切向進刀
+ls_, inf_ = surface_spiral(fld, (20, 20), 0.005, z_floor=10.0, n_rays=120, feed=900, plunge=300)
+open(tmp, "w").write("(Begin operation: S)\nM6 T2\n" + "\n".join(ls_))
+mv, _ = parse_nc(tmp)
+g1 = [m for m in mv if m["g"] == 1]
+cd = [math.dist((m["p1"][0], m["p1"][1], m["p1"][2] + 3), (20, 20, 10)) - 13 for m in g1]
+check("surface_spiral 不入料（球心不進入 R+r 球面）", min(cd) > -0.002, f"min {min(cd):+.4f}; {inf_['loops']} loops")
+check("surface_spiral 到底面 z_floor", abs(min(m["p1"][2] for m in g1) - 10) < 2e-3, f"minZ {min(m['p1'][2] for m in g1):.4f}")
+fz = inf_["final_rev_z"]
+check("surface_spiral 最後一圈等高（= z_floor）", fz[0] >= 10 - 1e-4 and fz[1] - 10 <= 2e-3, f"z {fz}")
+i0 = next(i for i, m in enumerate(g1) if abs(cd[i]) < 2e-3)
+cosang = sum(a * b for a, b in zip(_dir(g1[i0]), _dir(g1[i0 + 1])))
+check("surface_spiral 切向進刀（夾角 < 8°）", cosang > math.cos(math.radians(8)), f"cos {cosang:.4f}")
+
+# 9. fc_surface_spiral：從實體面建立工序，F 單位正確
+from fc_surface_spiral import add_surface_spiral_op
+doc = App.newDocument("selftest_surf")
+small = Part.makeBox(40, 40, 10).fuse(Part.makeSphere(10, App.Vector(20, 20, 10), App.Vector(0, 0, 1), 0, 90)).removeSplitter()
+tgt = doc.addObject("Part::Feature", "Target"); tgt.Shape = small; doc.recompute()
+job = PathJob.Create("Job", [tgt])
+setup_tc(job.Tools.Group[0], "T1", 1, 6.0, 12000, 1200, 300)
+tc2 = add_tool_controller(job, "ballend.fcstd", "T2 Ball", 2, 6.0, 16000, 900, 300)
+model = job.Model.Group[0]
+fsph = next(f"Face{i+1}" for i, f in enumerate(model.Shape.Faces) if f.Surface.__class__.__name__ == "Sphere")
+op, sinfo = add_surface_spiral_op(job, tc2, model, [fsph], name="SurfSpiral", scallop=0.005, n_rays=120)
+check("fc_surface_spiral 中心 / 底面自動偵測", abs(sinfo["center"][0] - 20) < 0.2 and abs(sinfo["center"][1] - 20) < 0.2 and abs(sinfo["z_floor"] - 10) < 1e-6,
+      f"center {sinfo['center']} z_floor {sinfo['z_floor']} ({sinfo['total_secs']} s)")
+ncp = os.path.join(tempfile.gettempdir(), "_selftest_surf.nc")
+post_grbl(job, ncp)
+mv, _ = parse_nc(ncp)
+g1 = [m for m in mv if m["g"] == 1 and m["op"] == "SurfSpiral"]
+fs = [m["f"] for m in g1 if m["f"]]
+cd = [math.dist((m["p1"][0], m["p1"][1], m["p1"][2] + 3), (20, 20, 10)) - 13 for m in g1]
+check("fc_surface_spiral F 單位正確、不入料", fs and max(fs) == 900.0 and min(cd) > -0.003,
+      f"F max {max(fs) if fs else None}, centre dev min {min(cd):+.4f}")
 App.closeDocument(doc.Name)
 
 print("SELFTEST:", "OK" if not fails else f"NG {fails}")

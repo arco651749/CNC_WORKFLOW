@@ -1,0 +1,174 @@
+"""
+compare_spiral.py — 螺旋精修方法比較（需 freecadcmd）
+
+用法: freecadcmd compare_spiral.py hemi|freeform [方法 ...]
+  方法省略 = 該案例全部方法；每個方法的結果存成 out/cmp_<case>_<method>.json，最後彙整所有已完成的結果
+  hemi     : case01 的 R25 半球（解析解可對照）：dome_spiral / surface_spiral / FreeCAD 內建 3D Surface Spiral
+  freeform : case02 自由曲面凸起：surface_spiral / FreeCAD 內建 3D Surface Spiral
+
+公平條件：同一模型、同一把 Ø6 球刀（F900 / 下刀 F300）、同一殘料目標（3D 步距 √(8·0.005·3) = 0.346 mm；
+內建 Spiral 的 StepOver 設成同樣的 XY 間距），同一份半精加工毛坯（曲面上留 0.3 mm，底面已完成），
+都走「FreeCAD Job → grbl 後處理 → 解析 .nc → 高度場模擬」同一條路徑。
+輸出: out/cmp_<case>_<method>.nc, out/cmp_<case>.json, out/cmp_<case>_<method>.png
+"""
+import os, sys, json, math, time, functools
+print = functools.partial(print, flush=True)
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "TOOLS")); sys.path.insert(0, HERE)
+import numpy as np
+import FreeCAD as App
+import Part
+
+from cam_helpers import setup_tc, add_tool_controller, clear_expr, timed_recompute, post_grbl, using_tc
+from gcode_parser import parse_nc
+from heightmap_sim import HeightMap, Tool
+from target_heightmap import heightmap_from_shape
+import residual_check as RC
+
+ARGS = [a for a in sys.argv[1:] if not a.endswith(".py")]
+CASE = ARGS[0]
+OUT = os.path.join(HERE, "out"); os.makedirs(OUT, exist_ok=True)
+SCALLOP, R_TOOL, FEED, PLUNGE = 0.005, 3.0, 900, 300
+S3D = math.sqrt(8 * SCALLOP * R_TOOL)
+
+# ------------------------------------------------------------------ 模型
+if CASE == "hemi":
+    box = Part.makeBox(80, 80, 10)
+    hemi = Part.makeSphere(25, App.Vector(40, 40, 10), App.Vector(0, 0, 1), 0, 90)
+    shape = box.fuse(hemi).removeSplitter()
+    ALL = ["dome", "surface", "builtin"]
+    XY = (-1.0, -1.0, 81.0, 81.0)
+else:
+    import freeform_model as FM
+    shape = FM.make_part()
+    ALL = ["surface", "builtin"]
+    XY = (-1.0, -1.0, 101.0, 81.0)
+Z_FLOOR = 10.0
+METHODS = ARGS[1:] or ALL
+doc = App.newDocument("cmp")
+target = doc.addObject("Part::Feature", "Target"); target.Shape = shape; doc.recompute()
+fname = next(f"Face{i+1}" for i, f in enumerate(shape.Faces) if f.Surface.__class__.__name__ in ("Sphere", "BSplineSurface"))
+print(f"case {CASE}: face {fname}, 3D stepover {S3D:.4f}")
+
+import Path.Main.Job as PathJob
+import Path.Op.Surface as OpSurface
+
+
+def new_job(label):
+    job = PathJob.Create(label, [target])
+    job.Stock.ExtXneg = job.Stock.ExtXpos = job.Stock.ExtYneg = job.Stock.ExtYpos = 1.0
+    job.Stock.ExtZneg = 0.0; job.Stock.ExtZpos = 1.0; job.Stock.recompute()
+    setup_tc(job.Tools.Group[0], "T1 unused", 1, 6.0, 12000, 1200, 300)
+    tc = add_tool_controller(job, "ballend.fcstd", "T2 6mm Ball", 2, 6.0, 16000, FEED, PLUNGE)
+    return job, tc, job.Model.Group[0]
+
+
+results = {}
+for meth in METHODS:
+    job, tc, model = new_job(f"Job_{meth}")
+    t0 = time.time(); info = {}
+    if meth == "dome":
+        from fc_dome_spiral import add_dome_spiral_op
+        op, info = add_dome_spiral_op(job, tc, base=model, face=fname, scallop=SCALLOP, name="M_dome")
+    elif meth == "surface":
+        from fc_surface_spiral import add_surface_spiral_op
+        op, info = add_surface_spiral_op(job, tc, model, [fname], name="M_surface", scallop=SCALLOP,
+                                         res=os.environ.get("SS_RES", "auto") if os.environ.get("SS_RES", "auto") == "auto" else float(os.environ["SS_RES"]))
+    else:
+        with using_tc(tc):
+            op = OpSurface.Create("M_builtin", parentJob=job)
+        op.ToolController = tc
+        op.Base = [(model, [fname])]
+        op.ScanType = "Planar"; op.CutPattern = "Spiral"
+        op.StepOver = S3D / 6.0 * 100.0                 # XY 間距 = 目標 3D 步距
+        op.SampleInterval = 0.25
+        op.LinearDeflection = 0.002
+        op.BoundaryAdjustment = R_TOOL                   # 讓球刀可以滾到曲面邊界外（Gotcha 2）
+        op.BoundaryEnforcement = True
+        op.LayerMode = "Single-pass"; op.CutMode = "Climb"
+        op.OptimizeLinearPaths = True; op.CircularUseG2G3 = False
+        clear_expr(op)
+        op.StartDepth = shape.BoundBox.ZMax + 0.5; op.FinalDepth = Z_FLOOR
+        timed_recompute(op)
+    secs = time.time() - t0
+    nc = os.path.join(OUT, f"cmp_{CASE}_{meth}.nc")
+    post_grbl(job, nc)
+    results[meth] = dict(compute_secs=round(secs, 1), nc=nc,
+                         info={k: v for k, v in info.items() if k not in ("feed_profile",)})
+    print(f"  {meth:8s} generated in {secs:.1f}s")
+
+# ------------------------------------------------------------------ 評估
+res = 0.1
+xs = XY[0] + (np.arange(int(round((XY[2] - XY[0]) / res))) + 0.5) * res
+ys = XY[1] + (np.arange(int(round((XY[3] - XY[1]) / res))) + 0.5) * res
+t = time.time()
+TGT, part = heightmap_from_shape(shape, xs, ys, floor_z=0.0, deflection=0.002)
+print(f"target heightmap {time.time() - t:.1f}s")
+X, Y = np.meshgrid(xs, ys)
+feature = part & (TGT > Z_FLOOR + 0.001)
+H0 = np.where(feature, TGT + 0.3, TGT)                 # 半精加工毛坯：曲面留 0.3，其餘已完成
+# 凸起區（曲面範圍外擴一個刀具半徑）：用來比較「真正花在凸起上的」刀路長度與時間
+foot = feature.copy()
+for _ in range(int(R_TOOL / res) + 1):
+    f2 = foot.copy()
+    f2[1:, :] |= foot[:-1, :]; f2[:-1, :] |= foot[1:, :]; f2[:, 1:] |= foot[:, :-1]; f2[:, :-1] |= foot[:, 1:]
+    foot = f2
+if CASE == "hemi":
+    Rr = np.hypot(X - 40, Y - 40)
+    normal_fn = lambda X_, Y_, H_, h_: np.where(Rr < 25, np.sqrt(Rr ** 2 + (H_ - 10) ** 2) - 25, H_ - h_)
+else:
+    normal_fn = None
+
+for meth, R in results.items():
+    mv, _ = parse_nc(R["nc"])
+    hm = HeightMap(XY[0], XY[1], XY[2], XY[3], 40.0, res)
+    hm.H[:] = H0
+    gouges, L, tmin, minZ, Lf, tf = 0, 0.0, 0.0, 1e9, 0.0, 0.0
+    for m in mv:
+        if m["tool"] != 2:
+            continue
+        d = math.dist(m["p0"], m["p1"])
+        if m["g"] == 0:
+            if hm.penetration(m["p0"], m["p1"], Tool("ball", R_TOOL))[0] > 0.02:
+                gouges += 1
+            tmin += d / 3000.0
+        else:
+            L += d; tmin += d / (m["f"] or FEED); minZ = min(minZ, m["p1"][2])
+            mx, my = (m["p0"][0] + m["p1"][0]) / 2, (m["p0"][1] + m["p1"][1]) / 2
+            ii, jj = int((mx - XY[0]) / res), int((my - XY[1]) / res)
+            if 0 <= ii < len(xs) and 0 <= jj < len(ys) and foot[jj, ii]:
+                Lf += d; tf += d / (m["f"] or FEED)
+        hm.carve(m["p0"], m["p1"], Tool("ball", R_TOOL))
+    F = RC.full_field_errors(hm.H, xs, ys, TGT, normal_error_fn=normal_fn)
+    e = F["err_n"]; slope = F["slope"]
+    ok = feature & ~F["wall"]
+    if CASE == "hemi":
+        ok &= hm.H > 12.7                             # 球刀可達區（12.68 以下是球根，球刀物理上碰不到）
+    bins = [(0, 30), (30, 45), (45, 60), (60, 75), (75, 90)]
+    by_slope = {}
+    for lo, hi in bins:
+        mm = ok & (slope >= lo) & (slope < hi)
+        if mm.sum() > 20:
+            by_slope[f"{lo}-{hi}"] = dict(cells=int(mm.sum()), max=round(float(e[mm].max()), 4),
+                                          p99=round(float(np.percentile(e[mm], 99)), 4))
+    R.update(g1_mm=round(L, 1), est_min=round(tmin, 2), g1_mm_on_feature=round(Lf, 1), est_min_on_feature=round(tf, 2), minZ=round(minZ, 4), rapid_gouges=gouges,
+             overcut_min=round(float(e[ok].min()), 4), residual_max=round(float(e[ok].max()), 4),
+             area_gt_0_01=round(100 * float((e[ok] > 0.01).mean()), 2), area_gt_0_03=round(100 * float((e[ok] > 0.03).mean()), 2),
+             untouched_pct=round(100 * float((e[ok] > 0.25).mean()), 2), by_slope=by_slope)
+    RC.save_error_map(dict(F, err_n=np.where(feature, e, 0.0)), os.path.join(OUT, f"cmp_{CASE}_{meth}.png"),
+                      f"{CASE} / {meth}: normal error (mm)", vlim=0.05)
+    print(f"  {meth:8s} est {R['est_min']:6.2f} min (on feature {R['est_min_on_feature']:6.2f})  G1 {R['g1_mm']:8.0f} mm  compute {R['compute_secs']:6.1f}s  "
+          f"minZ {R['minZ']:.3f}  overcut {R['overcut_min']:+.4f}  residual max {R['residual_max']:+.4f}  "
+          f">0.01 {R['area_gt_0_01']}%  >0.03 {R['area_gt_0_03']}%  untouched {R['untouched_pct']}%  gouges {gouges}")
+    for k, v in by_slope.items():
+        print(f"           slope {k:6s}: max {v['max']:+.4f}  p99 {v['p99']:+.4f}  ({v['cells']} cells)")
+for meth, R in results.items():
+    json.dump(R, open(os.path.join(OUT, f"cmp_{CASE}_{meth}.json"), "w"), indent=1)
+allr = {m: json.load(open(os.path.join(OUT, f"cmp_{CASE}_{m}.json"))) for m in ALL
+        if os.path.exists(os.path.join(OUT, f"cmp_{CASE}_{m}.json"))}
+json.dump(allr, open(os.path.join(OUT, f"cmp_{CASE}.json"), "w"), indent=1)
+print("== summary", CASE)
+for m, R in allr.items():
+    print(f"  {m:8s} compute {R['compute_secs']:7.1f}s  est {R['est_min']:6.2f} min (on feature {R['est_min_on_feature']:6.2f})  "
+          f"minZ {R['minZ']:.3f}  overcut {R['overcut_min']:+.4f}  residual max {R['residual_max']:+.4f}  >0.01 {R['area_gt_0_01']}%")
+print("COMPARE DONE")

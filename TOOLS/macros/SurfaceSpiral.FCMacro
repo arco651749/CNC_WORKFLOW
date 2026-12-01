@@ -1,0 +1,124 @@
+# -*- coding: utf-8 -*-
+"""
+SurfaceSpiral.FCMacro — FreeCAD 1.1 CAM：選一個或多個曲面（含自由曲面），建立 3D 等步距螺旋球刀精修工序
+
+用法：
+  1. 開啟含 CAM Job 的文件，在 3D 視窗點選 Job 模型上的曲面（Ctrl 多選）。
+  2. 執行本巨集（Macro → Macros... → 選 SurfaceSpiral.FCMacro → Execute）。
+  3. 對話框選球刀、殘料高度、底面高度等 → OK。會在 Job 裡新增一道 Custom 工序。
+     計算約 20~60 秒（建立設計高度場 + 規劃），完成前 FreeCAD 會暫時沒有回應。
+
+與內建 3D Surface Spiral 的差別：曲面上 3D 步距固定（陡坡自動排密）、刀尖降到底面那圈才停、
+最後等高繞一圈、切向進/退刀、頂點降速。球面請用 DomeSpiral.FCMacro（解析解，更快更準）。
+
+安裝：同 DomeSpiral.FCMacro（複製到使用者巨集資料夾時請設定 TOOLS_DIR）。
+"""
+import os
+import sys
+
+TOOLS_DIR = ""          # 留空 = 自動用本檔的上一層 (TOOLS/)
+
+import FreeCAD as App
+import FreeCADGui as Gui
+
+try:
+    from PySide import QtGui, QtCore
+    QtWidgets = QtGui
+except ImportError:                     # pragma: no cover
+    from PySide6 import QtWidgets, QtCore
+
+
+def _tools_dir():
+    if TOOLS_DIR:
+        return TOOLS_DIR
+    here = os.path.dirname(os.path.abspath(globals().get("__file__", "")))
+    for d in (os.path.join(here, ".."), here):
+        if os.path.isfile(os.path.join(d, "surface_spiral.py")):
+            return os.path.abspath(d)
+    raise RuntimeError("找不到 surface_spiral.py，請在巨集開頭設定 TOOLS_DIR")
+
+
+def _find_job(obj):
+    doc = obj.Document
+    jobs = [o for o in doc.Objects if hasattr(o, "Proxy") and o.TypeId == "Path::FeaturePython"
+            and hasattr(o, "Model") and hasattr(o, "Tools")]
+    for j in jobs:
+        if obj in j.Model.Group:
+            return j
+    return jobs[0] if len(jobs) == 1 else None
+
+
+class Dialog(QtWidgets.QDialog):
+    def __init__(self, job, reg, faces):
+        super().__init__(Gui.getMainWindow())
+        self.setWindowTitle("Surface Spiral 曲面螺旋精修")
+        lay = QtWidgets.QFormLayout(self)
+        c = reg["center"]
+        lay.addRow(QtWidgets.QLabel(f"曲面 {', '.join(faces)}\n最高點 ({c[0]:.2f}, {c[1]:.2f}, {reg['z_top']:.3f}) = 螺旋中心"))
+        self.tcs = list(job.Tools.Group)
+        self.tc = QtWidgets.QComboBox()
+        for tc in self.tcs:
+            self.tc.addItem(f"{tc.Label}  (T{tc.ToolNumber}, D {tc.Tool.Diameter})")
+        for i, tc in enumerate(self.tcs):
+            if "ball" in str(getattr(tc.Tool, "ShapeName", "") or getattr(tc.Tool, "ShapeID", "")).lower():
+                self.tc.setCurrentIndex(i)
+        lay.addRow("球刀 ToolController", self.tc)
+
+        def dbl(v, lo, hi, dec, step):
+            w = QtWidgets.QDoubleSpinBox(); w.setRange(lo, hi); w.setDecimals(dec); w.setSingleStep(step); w.setValue(v)
+            return w
+        self.scallop = dbl(0.005, 0.0005, 0.2, 4, 0.001); lay.addRow("殘料高度 scallop (mm)", self.scallop)
+        self.zf = dbl(reg["z_floor"], -1e4, 1e4, 3, 0.1); lay.addRow("底面高度 z_floor（刀尖降到此即停）", self.zf)
+        self.frev = QtWidgets.QCheckBox("最後在底面等高繞一圈"); self.frev.setChecked(True); lay.addRow(self.frev)
+        self.slow = QtWidgets.QCheckBox("頂點附近降低進給"); self.slow.setChecked(True); lay.addRow(self.slow)
+        self.lead = dbl(3.0, 0.5, 50.0, 2, 0.5); lay.addRow("切向進/退刀弧半徑 (mm)", self.lead)
+        self.res = dbl(0.0, 0.0, 0.5, 2, 0.05); self.res.setSpecialValueText("自動（陡壁 > 70° 用 0.05）")
+        lay.addRow("設計高度場解析度 (mm)", self.res)
+        self.name = QtWidgets.QLineEdit("SurfaceSpiral"); lay.addRow("工序名稱", self.name)
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        bb.accepted.connect(self.accept); bb.rejected.connect(self.reject)
+        lay.addRow(bb)
+
+
+def main():
+    sys.path.insert(0, _tools_dir())
+    import importlib
+    import dome_spiral, surface_spiral, target_heightmap, fc_surface_spiral
+    for m in (dome_spiral, surface_spiral, target_heightmap, fc_surface_spiral):
+        importlib.reload(m)
+
+    sel = Gui.Selection.getSelectionEx()
+    faces = [n for n in (sel[0].SubElementNames if sel else []) if n.startswith("Face")]
+    if not faces:
+        QtWidgets.QMessageBox.warning(None, "Surface Spiral", "請先在 Job 模型上點選曲面（可 Ctrl 多選）。")
+        return
+    obj = sel[0].Object
+    job = _find_job(obj)
+    if job is None:
+        QtWidgets.QMessageBox.warning(None, "Surface Spiral", "找不到包含此模型的 CAM Job。")
+        return
+    reg = fc_surface_spiral.region_from_faces([obj.Shape.getElement(f) for f in faces])
+    dlg = Dialog(job, reg, faces)
+    if not (dlg.exec() if hasattr(dlg, "exec") else dlg.exec_()):
+        return
+    tc = dlg.tcs[dlg.tc.currentIndex()]
+    doc = obj.Document
+    QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
+    doc.openTransaction("Surface Spiral")
+    try:
+        op, info = fc_surface_spiral.add_surface_spiral_op(
+            job, tc, obj, faces, name=dlg.name.text() or "SurfaceSpiral", z_floor=dlg.zf.value(),
+            res=dlg.res.value() or "auto", scallop=dlg.scallop.value(), final_rev=dlg.frev.isChecked(),
+            apex_slowdown=dlg.slow.isChecked(), lead_radius=dlg.lead.value())
+        doc.commitTransaction()
+    except Exception:
+        doc.abortTransaction()
+        raise
+    finally:
+        QtWidgets.QApplication.restoreOverrideCursor()
+    doc.recompute()
+    App.Console.PrintMessage(f"Surface spiral: {op.Label}  {info['loops']} 圈, 3D 步距 {info['stepover_3d']} mm, "
+                             f"G1 {info['g1_length']} mm, 估算 {info['est_min']} min, 計算 {info['total_secs']} s\n")
+
+
+main()

@@ -97,6 +97,7 @@ flowchart TD
 | **`3D Surface` (`ScanType = Rotational`)** | 四軸旋轉掃描模式（繞旋轉軸進給）。 | 需具備第四軸（A/B 軸）硬體與後處理器支援。 | **圓柱浮雕、凸輪、葉片、360° 包覆圓周曲面**。 |
 | **`Waterline`（細步距陡壁精銑）**<br>(`StepDown = 0.2 ~ 0.5 mm`) | 以極小 Z 軸層厚沿曲面等高線精修。 | 解決 3D Surface 在陡峭處步距拉寬及邊界提早截斷的問題；但在頂部平坦處層距會過寬。⚠️ **FreeCAD 1.1 的 OCL Waterline 實測會往外偏 0.04~0.35 mm（少切）**，公差 `< 0.15 mm` 時不可單獨當最終精修，處理方式見第四節第 6 條。 | **陡峭側壁（坡度 $> 45^\circ$）的粗銑、半精銑，或公差寬鬆的精修**。 |
 | **`Custom` 解析刀路**<br>(`Path.Op.Custom`) | 以 Python 依曲面公式直接算出刀心軌跡（例如球面螺旋），寫入 Custom 工序的 `Gcode`。⚠️ Custom 文字裡的 `F` 會被當成 mm/s（見第四節第 16 條）。 | 精度只受弦高控制，計算幾乎不花時間（實測 0.1 s），可做連續螺旋、零提刀；但只適用於能寫出公式的曲面。 | **公差嚴格的解析曲面陡壁區**：半球下半部、圓柱、圓錐側壁、凸台根部清角（平底刀逐層相切）。 |
+| **任意曲面 3D 等步距螺旋**<br>(`TOOLS/fc_surface_spiral.py` / `SurfaceSpiral.FCMacro`) | 選一個或多個曲面（含自由曲面）。以 0.1 mm 設計高度場做球刀 drop-cutter，從最高點出發，沿刀心曲面的**弧長**等距排螺旋；刀尖降到底面那圈為止，最後等高繞一圈；切向進／退刀、頂點降速。 | 內建 Spiral 的骨架加上 dome spiral 的優點；陡坡不會拉寬步距、不會在邊界提早停。計算約 1 分鐘（內建 Spiral 同條件 > 30 分鐘仍算不完）。驗證數據見 `claude_case02/README.md`。 | **自由曲面凸起、無解析式的曲面**（中心要選在凸起頂部；分離的多個凸起請分開做）。球面請用 dome spiral（更快更準）。 |
 | **整顆球面一條螺旋**<br>(`TOOLS/fc_dome_spiral.py` / `DomeSpiral.FCMacro`) | 選一個凸球面，自動讀出球心、半徑、底面，從頂點一路螺旋到底（等 3D 步距）。含切向進／退刀、頂點附近降低進給，產生一道 `Custom` 工序。 | 一道工序取代「上半球 3D Surface + 下半球螺旋」，零提刀、無接痕。case01 實測 T2 精修 20.7 → 14.0 min，上半球殘料 0.008 → 0.0054 mm。 | **凸半球、球冠**（球面下緣不可低於球心，否則有倒勾）。 |
 
 ---
@@ -233,10 +234,13 @@ sys.path.insert(0, os.path.join(HERE, "..", "TOOLS"))
 | `heightmap_sim.py` | 否 | 2 / 5 | `simulate(moves, tools, stock, res, feeds)`：3 軸高度場（dexel）切削模擬，**Tier 2/3 的主判定依據**。<br>同時做 G0 撞刀檢查（以當下殘留材料判斷）、每工序 G1 範圍與實際進給（`minF/maxF`）統計、工時估算（用檔案中的實際 F，沒有 F 才用 `feeds`）。<br>刀型 `Tool("flat"/"ball"/"bull", r, corner_r)`。 |
 | `pathsim_runner.py` | 是 | 2 | `run_pathsim()`：PathSim 體素模擬（刀尖對齊 Z=0）。<br>`save_compare_doc()`：輸出 `Target` / `Target_SideBySide` / `CutMaterial_Mesh` 比對檔。<br>`add_solid_from_mesh()`：先 decimate 再轉 `CutMaterial_Solid`，務必最後才呼叫。 |
 | `residual_check.py` | 否 | 3 | 三層閘門的通用部分：<br>`Gate`（收集 PASS/NG）、`check_coverage`（Tier 1 規則表）、`full_field_errors`（全場法向誤差）、`overcut_check`、`regional_report`、`slope_regions`（依坡度預設分區）、`ring_profile`、`save_error_map`（PNG）、`write_result`。 |
-| `target_heightmap.py` | 是 | 3 | `heightmap_from_shape(shape, xs, ys)`：從任意實體算出設計目標高度場，**讓自由曲面也能做全場檢查**。<br>deflection 0.002 時實測最大低估 0.0033 mm。 |
+| `target_heightmap.py` | 是 | 1 / 3 | `heightmap_from_shape(shape, xs, ys)`：從任意實體算出設計目標高度場，**讓自由曲面也能做全場檢查**。<br>deflection 0.002 時實測最大低估 0.0033 mm。`with_grad=True` 另回傳每格三角面斜率（給 `CLField`）。 |
 | `analytic_paths.py` | 否 | 1 | 解析刀路，產生的 G-code 塞進 `Path.Op.Custom`（務必 `feed_units="mm/s"`，見 Gotcha 16）：<br>`sphere_spiral`（球面螺旋，等 3D 步距、零提刀；只做部分球帶時用）<br>`sphere_root_flat_contours`（平底刀球根清角）<br>`scallop_stepover`（殘料高度反推步距）<br>`sphere_center_deviation`（診斷球刀刀位偏差，例如 OCL Waterline）。 |
 | `dome_spiral.py` | 否 | 1 | `dome_spiral(sphere, tool_r, scallop, ...)`：**整顆凸球面一條螺旋**（頂點 → 底面），含：<br>切向進刀（在切線／法向平面走 1/4 圓弧著陸，不垂直插入頂點）與切向退刀<br>頂點降速：`F·clamp(sin β / sin β_ref, min_feed_ratio, 1)`，β = 刀軸與接觸點法向夾角（越近頂點有效切速越接近 0）<br>`info` 回傳步距、圈數、G1 長度、含降速的工時估算。也可當 CLI 直接輸出 `.nc`。 |
 | `fc_dome_spiral.py` | 是 | 1 | `add_dome_spiral_op(job, tc, base=model, face="FaceN", scallop=...)`：從球面自動讀球心／半徑／底面，在 Job 中建立 Custom 工序（F 自動 ÷60、自動處理無頭雙刀問題）。<br>`sphere_from_face(face)`：只接受凸、向上、無倒勾的球面。 |
+| `surface_spiral.py` | 否 | 1 | `CLField`：設計高度場上的球刀 drop-cutter（向量化；每格帶三角面斜率做平面片接觸，陡壁不低估）。<br>`surface_spiral(field, center, scallop, z_floor=, boundary=)`：任意曲面 3D 等步距螺旋（CL 弧長等距、u 正規化讓所有方向同時到底、最後等高圈、切向進退刀、頂點降速）。 |
+| `fc_surface_spiral.py` | 是 | 1 | `add_surface_spiral_op(job, tc, base, faces, scallop=...)`：自動取選取面的最高點當中心、最低 Z 當底面、外框當邊界；用整個模型建高度場（不撞選取面以外的幾何），建立 Custom 工序。 |
+| `macros/SurfaceSpiral.FCMacro` | 是（GUI） | 1 | GUI 巨集：選一個或多個曲面 → 對話框（球刀、殘料、底面高度、最後等高圈、解析度）→ 新增工序。 |
 | `macros/DomeSpiral.FCMacro` | 是（GUI） | 1 | GUI 巨集：在 Job 模型上點選球面 → 執行 → 對話框選球刀與參數 → 新增工序。可直接從 repo 執行；複製到使用者巨集資料夾時，請把檔頭 `TOOLS_DIR` 改成 repo 的 `TOOLS` 路徑。 |
 | `cam_helpers.py` | 是 | 1 | 無頭 CAM 避坑函式：<br>`setup_tc`（進給帶 mm/min 單位）、`add_tool_controller`（最後才加第二把刀）、`clear_expr`、`timed_recompute`（單工序計時，空刀路自動重算並警告）、`recompute_tcs`、`post_grbl`（自動加 `--tool-change`）、`using_tc`（Job 已有兩把刀時建立工序，例如最後銑的外框）。 |
 | `gcode_postprocess.py` | 否 | 5 | `optimize(src, dst, tools, stock)`，也可用 CLI 執行：<br>依當下材料高度場降低工序內提刀、刪零長度 G1、共線壓縮（以模態進給判斷 F 是否真的改變）。 |
@@ -285,3 +289,12 @@ RC.write_result("stage3.json", gate)
     - case01 毛坯每邊只多 1 mm，`Adaptive` `FinalDepth = 0` 會把外圍整圈清到 Z0，後面所有精修都在一個已經分離的工件上做（實機會飛出去）。
     - 解法：外框最後銑時，粗銑 `FinalDepth` 只到底座頂面（case01 為 Z10），外框再由 `Profile` 分層側銑到留肉厚（`T1_08` 粗 OffsetExtra 0.2、每層 2.5 mm → `T1_09` 精 0）。
     - Tier 1 以「非外框工序 `minZ >= 底座頂`」檢查。
+18. **FreeCAD 內附的 OpenCamLib 不適合拿來做大量自訂 drop-cutter 查詢**：
+    - `BatchDropCutter` 預設 4 執行緒，在 freecadcmd 裡直接 `SIGSEGV`；`setThreads(1)` 才能跑。
+    - 單執行緒很慢：半球三角化 deflection 0.002（18 萬面）時只有約 100 點/s（`PathDropCutter` 約 500 點/s），一條螺旋要幾萬點。
+    - 解法：`surface_spiral.CLField` 改在設計高度場上做球刀包絡（向量化 + 由近到遠剪枝），每格帶三角面斜率做平面片接觸；約 8,000 點/s，半球解析場刀尖誤差 < 0.0001 mm。
+    - 解析度 `res="auto"`：先用 0.1 mm，選取面有 > 70° 的陡壁時改 0.05 mm（陡壁上單一三角面的平面外插會高估刀尖、留殘料：半球 75~90° 帶 0.1 mm → +0.034、0.05 mm → +0.006）。
+19. **OCC 三角化遇到「極點」的 B-spline 會吃光記憶體**：
+    - 以極座標建的 B-spline（中心一整列控制點收斂成一點），`tessellate(0.005)` 就用掉 3 GB、0.002 記憶體不足。
+    - 自由曲面請用矩形參數域、無退化邊的 B-spline（見 `claude_case02/freeform_model.py`）；同樣大小 0.002 只要 33 s、22 萬面。
+    - deflection 0.002 的三角化仍需約 3 GB，**不要同時跑兩個這種流程**。
