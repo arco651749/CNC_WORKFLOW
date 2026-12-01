@@ -12,7 +12,8 @@ heightmap_sim.py — 3 軸高度場 (dexel) 切削模擬器 + 快速移動撞刀
     res.hm.H            # 最終高度場 (ny, nx)，H[j, i] 對應 (hm.xs[i], hm.ys[j])
     res.gouges          # G0 撞入「當下」殘留材料的清單
     res.op_stats        # 每工序 G1 範圍 (minZ/maxZ/minR/maxR/minX...)、長度
-    res.est_minutes     # 估算工時（長度 ÷ 進給；G0 用 rapid_feed）
+    res.est_minutes     # 估算工時（長度 ÷ 進給；G1 用檔案中實際的模態 F，沒有 F 才用 feeds；G0 用 rapid_feed）
+                        # op_stats 另有 minF / maxF（實際 G1 進給範圍），可在 Tier 1 檢查 F 單位錯誤（例如 F54000）
 
 限制：只適用 3 軸、刀軸垂直、無倒勾；刀具只模擬切削刃形狀（不含刀柄/夾頭碰撞）。
 刀型：flat（平底）、ball（球刀）、bull（圓鼻，corner_r）。
@@ -155,7 +156,8 @@ def simulate(moves, tools, stock, res=0.1, feeds=None, rapid_feed=3000.0, gouge_
             continue
         st = op_stats.setdefault(mv["op"], dict(tool=mv["tool"], g1=0, g0=0, len_g1=0.0, len_g0=0.0,
                                                 minZ=1e9, maxZ=-1e9, minR=1e9, maxR=0.0,
-                                                minX=1e9, maxX=-1e9, minY=1e9, maxY=-1e9))
+                                                minX=1e9, maxX=-1e9, minY=1e9, maxY=-1e9,
+                                                minF=None, maxF=None, min_g1=0.0))
         L = math.dist(mv["p0"], mv["p1"])
         if mv["g"] == 0:
             st["g0"] += 1; st["len_g0"] += L
@@ -164,6 +166,11 @@ def simulate(moves, tools, stock, res=0.1, feeds=None, rapid_feed=3000.0, gouge_
                 gouges.append(dict(op=mv["op"], line=mv["line"], depth=round(w[0], 3), x=w[1], y=w[2]))
         else:
             st["g1"] += 1; st["len_g1"] += L
+            f = mv.get("f") or (feeds or {}).get(mv["tool"])
+            if mv.get("f"):
+                st["minF"] = f if st["minF"] is None else min(st["minF"], f)
+                st["maxF"] = f if st["maxF"] is None else max(st["maxF"], f)
+            st["min_g1"] += L / (f or 1000.0)
             x, y, z = mv["p1"]
             r = math.hypot(x - cx, y - cy)
             st["minZ"] = min(st["minZ"], z); st["maxZ"] = max(st["maxZ"], z)
@@ -173,7 +180,7 @@ def simulate(moves, tools, stock, res=0.1, feeds=None, rapid_feed=3000.0, gouge_
         hm.carve(mv["p0"], mv["p1"], tool)        # 快速移動撞到也會切掉材料
     est = {}
     if feeds:
-        cut = sum(s["len_g1"] / feeds.get(s["tool"], 1000.0) for s in op_stats.values())
+        cut = sum(s["min_g1"] for s in op_stats.values())
         rap = sum(s["len_g0"] / rapid_feed for s in op_stats.values())
         est = dict(cut=round(cut, 1), rapid=round(rap, 1), total=round(cut + rap, 1))
     return SimResult(hm, op_stats, gouges, est)

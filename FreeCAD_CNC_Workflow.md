@@ -84,7 +84,8 @@ flowchart TD
 | **`3D Surface` — `Line`** | 平行單向掃描（每次回程提刀空跑回起點）。 | 全程維持一致的順銑/逆銑切削力，表面一致性高，但工時長。 | **高精度模具表面、表面紋路方向性要求嚴格的曲面**。 |
 | **`3D Surface` (`ScanType = Rotational`)** | 四軸旋轉掃描模式（繞旋轉軸進給）。 | 需具備第四軸（A/B 軸）硬體與後處理器支援。 | **圓柱浮雕、凸輪、葉片、360° 包覆圓周曲面**。 |
 | **`Waterline`（細步距陡壁精銑）**<br>(`StepDown = 0.2 ~ 0.5 mm`) | 以極小 Z 軸層厚沿曲面等高線精修。 | 解決 3D Surface 在陡峭處步距拉寬及邊界提早截斷的問題；但在頂部平坦處層距會過寬。⚠️ **FreeCAD 1.1 的 OCL Waterline 實測會往外偏 0.04~0.35 mm（少切）**，公差 `< 0.15 mm` 時不可單獨當最終精修，處理方式見第四節第 6 條。 | **陡峭側壁（坡度 $> 45^\circ$）的粗銑、半精銑，或公差寬鬆的精修**。 |
-| **`Custom` 解析刀路**<br>(`Path.Op.Custom`) | 以 Python 依曲面公式直接算出刀心軌跡（例如球面螺旋），寫入 Custom 工序的 `Gcode`。 | 精度只受弦高控制，計算幾乎不花時間（實測 0.1 s），可做連續螺旋、零提刀；但只適用於能寫出公式的曲面。 | **公差嚴格的解析曲面陡壁區**：半球下半部、圓柱、圓錐側壁、凸台根部清角（平底刀逐層相切）。 |
+| **`Custom` 解析刀路**<br>(`Path.Op.Custom`) | 以 Python 依曲面公式直接算出刀心軌跡（例如球面螺旋），寫入 Custom 工序的 `Gcode`。⚠️ Custom 文字裡的 `F` 會被當成 mm/s（見第四節第 16 條）。 | 精度只受弦高控制，計算幾乎不花時間（實測 0.1 s），可做連續螺旋、零提刀；但只適用於能寫出公式的曲面。 | **公差嚴格的解析曲面陡壁區**：半球下半部、圓柱、圓錐側壁、凸台根部清角（平底刀逐層相切）。 |
+| **整顆球面一條螺旋**<br>(`TOOLS/fc_dome_spiral.py` / `DomeSpiral.FCMacro`) | 選一個凸球面，自動讀出球心、半徑、底面，從頂點一路螺旋到底（等 3D 步距）。含切向進／退刀、頂點附近降低進給，產生一道 `Custom` 工序。 | 一道工序取代「上半球 3D Surface + 下半球螺旋」，零提刀、無接痕。case01 實測 T2 精修 20.7 → 14.0 min，上半球殘料 0.008 → 0.0054 mm。 | **凸半球、球冠**（球面下緣不可低於球心，否則有倒勾）。 |
 
 ---
 
@@ -217,15 +218,18 @@ sys.path.insert(0, os.path.join(HERE, "..", "TOOLS"))
 | 模組 | 需要 FreeCAD | 用在哪個 Stage | 功能 |
 | :--- | :-: | :-: | :--- |
 | `gcode_parser.py` | 否 | 2 / 3 / 5 | `parse_nc(path)` 解析實際上機的 `.nc`。<br>支援 G0~G3、G90/G91、整圈與螺旋圓弧，弦高預設 0.0005 mm。<br>工序名取自 `(Begin operation: ...)`，刀號同時認 `M6 Tn` 與被註解的 `( M6 Tn )`。 |
-| `heightmap_sim.py` | 否 | 2 / 5 | `simulate(moves, tools, stock, res, feeds)`：3 軸高度場（dexel）切削模擬，**Tier 2/3 的主判定依據**。<br>同時做 G0 撞刀檢查（以當下殘留材料判斷）、每工序 G1 範圍統計、工時估算。<br>刀型 `Tool("flat"/"ball"/"bull", r, corner_r)`。 |
+| `heightmap_sim.py` | 否 | 2 / 5 | `simulate(moves, tools, stock, res, feeds)`：3 軸高度場（dexel）切削模擬，**Tier 2/3 的主判定依據**。<br>同時做 G0 撞刀檢查（以當下殘留材料判斷）、每工序 G1 範圍與實際進給（`minF/maxF`）統計、工時估算（用檔案中的實際 F，沒有 F 才用 `feeds`）。<br>刀型 `Tool("flat"/"ball"/"bull", r, corner_r)`。 |
 | `pathsim_runner.py` | 是 | 2 | `run_pathsim()`：PathSim 體素模擬（刀尖對齊 Z=0）。<br>`save_compare_doc()`：輸出 `Target` / `Target_SideBySide` / `CutMaterial_Mesh` 比對檔。<br>`add_solid_from_mesh()`：先 decimate 再轉 `CutMaterial_Solid`，務必最後才呼叫。 |
 | `residual_check.py` | 否 | 3 | 三層閘門的通用部分：<br>`Gate`（收集 PASS/NG）、`check_coverage`（Tier 1 規則表）、`full_field_errors`（全場法向誤差）、`overcut_check`、`regional_report`、`slope_regions`（依坡度預設分區）、`ring_profile`、`save_error_map`（PNG）、`write_result`。 |
 | `target_heightmap.py` | 是 | 3 | `heightmap_from_shape(shape, xs, ys)`：從任意實體算出設計目標高度場，**讓自由曲面也能做全場檢查**。<br>deflection 0.002 時實測最大低估 0.0033 mm。 |
-| `analytic_paths.py` | 否 | 1 | 解析刀路，產生的 G-code 塞進 `Path.Op.Custom`：<br>`sphere_spiral`（球面螺旋，等 3D 步距、零提刀；`theta_start_deg=90` 可整顆一條刀路）<br>`sphere_root_flat_contours`（平底刀球根清角）<br>`scallop_stepover`（殘料高度反推步距）<br>`sphere_center_deviation`（診斷球刀刀位偏差，例如 OCL Waterline）。 |
+| `analytic_paths.py` | 否 | 1 | 解析刀路，產生的 G-code 塞進 `Path.Op.Custom`（務必 `feed_units="mm/s"`，見 Gotcha 16）：<br>`sphere_spiral`（球面螺旋，等 3D 步距、零提刀；只做部分球帶時用）<br>`sphere_root_flat_contours`（平底刀球根清角）<br>`scallop_stepover`（殘料高度反推步距）<br>`sphere_center_deviation`（診斷球刀刀位偏差，例如 OCL Waterline）。 |
+| `dome_spiral.py` | 否 | 1 | `dome_spiral(sphere, tool_r, scallop, ...)`：**整顆凸球面一條螺旋**（頂點 → 底面），含：<br>切向進刀（在切線／法向平面走 1/4 圓弧著陸，不垂直插入頂點）與切向退刀<br>頂點降速：`F·clamp(sin β / sin β_ref, min_feed_ratio, 1)`，β = 刀軸與接觸點法向夾角（越近頂點有效切速越接近 0）<br>`info` 回傳步距、圈數、G1 長度、含降速的工時估算。也可當 CLI 直接輸出 `.nc`。 |
+| `fc_dome_spiral.py` | 是 | 1 | `add_dome_spiral_op(job, tc, base=model, face="FaceN", scallop=...)`：從球面自動讀球心／半徑／底面，在 Job 中建立 Custom 工序（F 自動 ÷60、自動處理無頭雙刀問題）。<br>`sphere_from_face(face)`：只接受凸、向上、無倒勾的球面。 |
+| `macros/DomeSpiral.FCMacro` | 是（GUI） | 1 | GUI 巨集：在 Job 模型上點選球面 → 執行 → 對話框選球刀與參數 → 新增工序。可直接從 repo 執行；複製到使用者巨集資料夾時，請把檔頭 `TOOLS_DIR` 改成 repo 的 `TOOLS` 路徑。 |
 | `cam_helpers.py` | 是 | 1 | 無頭 CAM 避坑函式：<br>`setup_tc`（進給帶 mm/min 單位）、`add_tool_controller`（最後才加第二把刀）、`clear_expr`、`timed_recompute`（單工序計時，空刀路自動重算並警告）、`recompute_tcs`、`post_grbl`（自動加 `--tool-change`）。 |
 | `gcode_postprocess.py` | 否 | 5 | `optimize(src, dst, tools, stock)`，也可用 CLI 執行：<br>依當下材料高度場降低工序內提刀、刪零長度 G1、共線壓縮（以模態進給判斷 F 是否真的改變）。 |
 | `archive_case.py` | 否 | 歸檔 | CLI：組裝「摘要 + STEP + G-code」的自包含案例 `.md`，回填 `AI_AGENT_READING_DIRECTIVE` 行號，並以 assert 自檢。 |
-| `selftest.py` | 是 | — | 以半球為基準測試上述模組。**修改 TOOLS 後先跑一次**：`freecadcmd.exe TOOLS\selftest.py` 要得到 `SELFTEST: OK`。 |
+| `selftest.py` | 是 | — | 以半球為基準測試上述模組（含 dome spiral 與雙刀 Job 中建立工序、F 單位）。**修改 TOOLS 後先跑一次**：`freecadcmd.exe TOOLS\selftest.py` 要得到 `SELFTEST: OK`。 |
 
 ### 新案例最小骨架
 
@@ -251,12 +255,17 @@ RC.write_result("stage3.json", gate)
 
 - **刀柄 / 夾頭碰撞**：只模擬切削刃形狀，深腔或高凸台要另外確認刀長、刃長與夾頭間隙。
 - **只適用 3 軸垂直刀具、無倒勾的工件**：高度場模型的前提。
-- **切削負載與機台動態**：工時以「長度 ÷ 進給」估算，未含加減速。
+- **切削負載與機台動態**：工時以「長度 ÷ 實際 F」估算，未含加減速。
 - **Tier 1 規則與分區公差由各案例自訂**，TOOLS 不預設數值。
 
 ### 工具相關補充 Gotchas
 
-14. **`freecadcmd` 在 Windows 的 stdout 是 cp950**：`print` 出現 `³`、`²`、`√` 等字元會丟出 `UnicodeEncodeError`，而且**被靜默吞掉**，腳本中途停止卻沒有錯誤訊息，下游還可能讀到上一輪的舊 `stage3_*.json`。
+14. **`freecadcmd` 在 Windows 的 stdout 是 cp950，在 Linux（conda-forge 版）預設是 ASCII**：`print` 出現 `³`、`²`、`√` 等字元會丟出 `UnicodeEncodeError`，而且**被靜默吞掉**，腳本中途停止卻沒有錯誤訊息，下游還可能讀到上一輪的舊 `stage3_*.json`。
     - `residual_check.py` 已內建安全 print。
     - 自寫腳本輸出請避免這些字元，並在每輪開始前刪掉舊的結果檔。
+    - Linux 上連中文都會中止（`'ascii' codec can't encode`），執行前先設：`LANG=C.UTF-8 LC_ALL=C.UTF-8 PYTHONIOENCODING=utf-8 QT_QPA_PLATFORM=offscreen`。
 15. **`Adaptive` 每次執行的輸出不完全相同**：同一組參數兩次 recompute 的指令數不同（例如 19,809 對 19,812）。比對重構前後的 G-code 時要逐工序比較，最終以 Stage 3 判定為準，不能直接 diff 整份 `.nc`。
+16. **`Path.Op.Custom` 文字裡的 `F` 會被當成 mm/s，後處理再 ×60**：
+    - 寫 `F900` 會輸出 `F54000`、`F1200` 會輸出 `F72000`。case01（v4 以前）的球根清角與下半球螺旋都中了這個坑，歸檔的 G-code 也是；舊的工時估算只用「每把刀的額定進給」，所以沒有抓到。
+    - 解法：寫進 Custom 的 F 要先 ÷60。`analytic_paths` 的函式與 `dome_spiral` 都有 `feed_units="mm/s"` 參數，`fc_dome_spiral` 會自動使用。
+    - 驗證：`gcode_parser` 現在會記錄每段的實際 F，`heightmap_sim` 的 `op_stats` 有 `minF / maxF`，工時也改用實際 F 估算。Tier 1 要加「每道工序 `maxF` ≤ 該刀額定進給」的規則（case01 的 03 已加）。

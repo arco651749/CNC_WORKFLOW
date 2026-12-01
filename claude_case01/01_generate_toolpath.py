@@ -34,6 +34,8 @@ CFG = {
     # 下半球 mode: "spiral" = 解析球面螺旋 (Custom op)；"waterline" = FreeCAD OCL Waterline
     "lower": dict(mode="spiral", theta_start=50.0, scallop=0.003, stepdown=0.25, sample=0.25,
                   start_z=28.5, final_z=10.0, boundary_adjust=0.0, algorithm="OCL Dropcutter", lin_defl=None),
+    # 整顆球面一條螺旋（TOOLS/fc_dome_spiral）。enabled=True 時取代 upper + lower 兩道 T2 工序
+    "dome": dict(enabled=False, scallop=0.005, apex_slowdown=True, beta_ref=20.0, min_ratio=0.5, lead=3.0),
 }
 _cfg = os.environ.get("CASE_CFG")   # 用環境變數傳設定（freecadcmd 會把 .json 參數當檔案開啟）
 if _cfg:
@@ -157,62 +159,75 @@ if CFG["root"]["enabled"]:
     op.ToolController = tc1
     op.Source = "Text"
     op.Gcode = AP.sphere_root_flat_contours(SPHERE, tool_r=t1["dia"] / 2, z_top=rt["z_top"], dz=rt["dz"],
-                                            safe=41.0, feed=t1["feed"], plunge=t1["plunge"])
+                                            safe=41.0, feed=t1["feed"], plunge=t1["plunge"], feed_units="mm/s")
     ops_t1.append(op)
 
 # T2 球刀工序先用 tc1 建立（避開無頭雙刀 UnboundLocalError），之後再換 tc2
-u = CFG["upper"]
-op = OpSurface.Create("T2_05_UpperDome_Surface")
-op.ToolController = tc1
-op.Base = [(model, [F_SPH])]
-op.ScanType = "Planar"
-op.CutPattern = u["pattern"]
-op.CutPatternAngle = u["angle"]
-op.StepOver = u["stepover"]
-op.SampleInterval = u["sample"]
-op.BoundaryAdjustment = u["boundary_adjust"]
-op.BoundaryEnforcement = True
-op.LayerMode = "Single-pass"
-op.OptimizeLinearPaths = True
-op.OptimizeStepOverTransitions = True
-op.CircularUseG2G3 = False
-clear_expr(op)
-op.StartDepth = 35.0
-op.FinalDepth = u["final_z"]
-ops_t2.append(op)
-
-l = CFG["lower"]
 t2 = CFG["t2"]
-if l["mode"] == "spiral":
-    op = OpCustom.Create("T2_06_LowerDome_Spiral")
-    op.ToolController = tc1
-    op.Source = "Text"
-    lines, info = AP.sphere_spiral(SPHERE, tool_r=t2["dia"] / 2, theta_start_deg=l["theta_start"],
-                                   scallop=l["scallop"], safe=41.0, feed=t2["feed"], plunge=t2["plunge"])
-    op.Gcode = lines
-    report["lower_spiral"] = info
-    print("  spiral:", info)
-else:
-    op = OpWaterline.Create("T2_06_LowerDome_Waterline")
+DOME = CFG["dome"]["enabled"]
+if not DOME:
+    u = CFG["upper"]
+    op = OpSurface.Create("T2_05_UpperDome_Surface")
     op.ToolController = tc1
     op.Base = [(model, [F_SPH])]
-    op.Algorithm = l["algorithm"]
-    if l["lin_defl"]:
-        op.LinearDeflection = l["lin_defl"]; op.AngularDeflection = 0.05
-    op.LayerMode = "Multi-pass"
-    op.BoundaryAdjustment = l["boundary_adjust"]
-    op.SampleInterval = l["sample"]
-    op.CutMode = "Climb"
+    op.ScanType = "Planar"
+    op.CutPattern = u["pattern"]
+    op.CutPatternAngle = u["angle"]
+    op.StepOver = u["stepover"]
+    op.SampleInterval = u["sample"]
+    op.BoundaryAdjustment = u["boundary_adjust"]
+    op.BoundaryEnforcement = True
+    op.LayerMode = "Single-pass"
     op.OptimizeLinearPaths = True
+    op.OptimizeStepOverTransitions = True
+    op.CircularUseG2G3 = False
     clear_expr(op)
-    op.StartDepth = l["start_z"]
-    op.FinalDepth = l["final_z"]
-    op.StepDown = l["stepdown"]
-ops_t2.append(op)
+    op.StartDepth = 35.0
+    op.FinalDepth = u["final_z"]
+    ops_t2.append(op)
+
+    l = CFG["lower"]
+    if l["mode"] == "spiral":
+        op = OpCustom.Create("T2_06_LowerDome_Spiral")
+        op.ToolController = tc1
+        op.Source = "Text"
+        lines, info = AP.sphere_spiral(SPHERE, tool_r=t2["dia"] / 2, theta_start_deg=l["theta_start"],
+                                       scallop=l["scallop"], safe=41.0, feed=t2["feed"], plunge=t2["plunge"],
+                                       feed_units="mm/s")
+        op.Gcode = lines
+        report["lower_spiral"] = info
+        print("  spiral:", info)
+    else:
+        op = OpWaterline.Create("T2_06_LowerDome_Waterline")
+        op.ToolController = tc1
+        op.Base = [(model, [F_SPH])]
+        op.Algorithm = l["algorithm"]
+        if l["lin_defl"]:
+            op.LinearDeflection = l["lin_defl"]; op.AngularDeflection = 0.05
+        op.LayerMode = "Multi-pass"
+        op.BoundaryAdjustment = l["boundary_adjust"]
+        op.SampleInterval = l["sample"]
+        op.CutMode = "Climb"
+        op.OptimizeLinearPaths = True
+        clear_expr(op)
+        op.StartDepth = l["start_z"]
+        op.FinalDepth = l["final_z"]
+        op.StepDown = l["stepdown"]
+    ops_t2.append(op)
 
 tc2 = add_tool_controller(job, "ballend.fcstd", "T2 6mm Ball", 2, t2["dia"], t2["rpm"], t2["feed"], t2["plunge"])
 for op in ops_t2:
     op.ToolController = tc2
+
+if DOME:   # 整顆球面一條螺旋：直接從模型的球面建立（fc_dome_spiral 自行處理無頭多刀問題）
+    from fc_dome_spiral import add_dome_spiral_op
+    d = CFG["dome"]
+    op, info = add_dome_spiral_op(job, tc2, base=model, face=F_SPH, name="T2_07_DomeSpiral",
+                                  scallop=d["scallop"], apex_slowdown=d["apex_slowdown"], beta_ref_deg=d["beta_ref"],
+                                  min_feed_ratio=d["min_ratio"], lead_radius=d["lead"], safe_z=41.0)
+    ops_t2.append(op)
+    report["dome_spiral"] = info
+    print("  dome spiral:", {k: v for k, v in info.items() if k != "feed_profile"})
 
 print("recompute ops:")
 for op in ops_t1 + ops_t2:

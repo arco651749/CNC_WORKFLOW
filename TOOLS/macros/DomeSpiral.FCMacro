@@ -1,0 +1,120 @@
+# -*- coding: utf-8 -*-
+"""
+DomeSpiral.FCMacro — FreeCAD 1.1 CAM：選一個凸球面，建立「整顆一條螺旋」球刀精修工序
+
+用法：
+  1. 開啟含 CAM Job 的文件，在 3D 視窗點選 Job 模型上的球面（半球 / 球冠）。
+  2. 執行本巨集（Macro → Macros... → 選 DomeSpiral.FCMacro → Execute）。
+  3. 在對話框選球刀 ToolController、殘料高度等參數 → OK。
+     會在 Job 裡新增一道 Custom 工序（G-code 直接在 Gcode 屬性中），可照常模擬 / 後處理。
+
+安裝：可直接從 repo 的 TOOLS/macros/ 執行；若把本檔複製到 FreeCAD 的使用者巨集資料夾，
+     請把下面 TOOLS_DIR 改成 repo 的 TOOLS 資料夾絕對路徑（例如 r"D:\\CNC_WORKFLOW\\TOOLS"）。
+"""
+import os
+import sys
+
+TOOLS_DIR = ""          # 留空 = 自動用本檔的上一層 (TOOLS/)
+
+import FreeCAD as App
+import FreeCADGui as Gui
+
+try:
+    from PySide import QtGui, QtCore
+    QtWidgets = QtGui
+except ImportError:                     # pragma: no cover
+    from PySide6 import QtWidgets, QtCore
+
+
+def _tools_dir():
+    if TOOLS_DIR:
+        return TOOLS_DIR
+    here = os.path.dirname(os.path.abspath(globals().get("__file__", "")))
+    for d in (os.path.join(here, ".."), here):
+        if os.path.isfile(os.path.join(d, "dome_spiral.py")):
+            return os.path.abspath(d)
+    raise RuntimeError("找不到 dome_spiral.py，請在巨集開頭設定 TOOLS_DIR")
+
+
+def _find_job(obj):
+    doc = obj.Document
+    jobs = [o for o in doc.Objects if hasattr(o, "Proxy") and o.TypeId == "Path::FeaturePython"
+            and hasattr(o, "Model") and hasattr(o, "Tools")]
+    for j in jobs:
+        if obj in j.Model.Group:
+            return j
+    return jobs[0] if len(jobs) == 1 else None
+
+
+class Dialog(QtWidgets.QDialog):
+    def __init__(self, job, sphere, theta_top):
+        super().__init__(Gui.getMainWindow())
+        self.setWindowTitle("Dome Spiral 球面螺旋精修")
+        lay = QtWidgets.QFormLayout(self)
+        info = QtWidgets.QLabel(f"球心 ({sphere.cx:.3f}, {sphere.cy:.3f}, {sphere.cz:.3f})  R {sphere.R:.3f}\n"
+                                f"底面 z {sphere.z_floor:.3f}   起始仰角 {theta_top:.2f}°")
+        lay.addRow(info)
+        self.tcs = list(job.Tools.Group)
+        self.tc = QtWidgets.QComboBox()
+        for tc in self.tcs:
+            self.tc.addItem(f"{tc.Label}  (T{tc.ToolNumber}, D {tc.Tool.Diameter})")
+        for i, tc in enumerate(self.tcs):
+            if "ball" in str(getattr(tc.Tool, "ShapeName", "") or getattr(tc.Tool, "ShapeID", "")).lower():
+                self.tc.setCurrentIndex(i)
+        lay.addRow("球刀 ToolController", self.tc)
+
+        def dbl(v, lo, hi, dec, step):
+            w = QtWidgets.QDoubleSpinBox(); w.setRange(lo, hi); w.setDecimals(dec); w.setSingleStep(step); w.setValue(v)
+            return w
+        self.scallop = dbl(0.005, 0.0005, 0.2, 4, 0.001); lay.addRow("殘料高度 scallop (mm)", self.scallop)
+        self.slow = QtWidgets.QCheckBox("頂點附近降低進給"); self.slow.setChecked(True); lay.addRow(self.slow)
+        self.beta = dbl(20.0, 1.0, 89.0, 1, 1.0); lay.addRow("降速起點 β_ref (°)", self.beta)
+        self.fmin = dbl(0.5, 0.05, 1.0, 2, 0.05); lay.addRow("最低進給倍率", self.fmin)
+        self.lead = dbl(3.0, 0.5, 50.0, 2, 0.5); lay.addRow("切向進/退刀弧半徑 (mm)", self.lead)
+        self.name = QtWidgets.QLineEdit("DomeSpiral"); lay.addRow("工序名稱", self.name)
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        bb.accepted.connect(self.accept); bb.rejected.connect(self.reject)
+        lay.addRow(bb)
+
+
+def main():
+    sys.path.insert(0, _tools_dir())
+    import importlib
+    import dome_spiral, fc_dome_spiral
+    importlib.reload(dome_spiral); importlib.reload(fc_dome_spiral)
+
+    sel = Gui.Selection.getSelectionEx()
+    if not sel or not sel[0].SubElementNames or not sel[0].SubElementNames[0].startswith("Face"):
+        QtWidgets.QMessageBox.warning(None, "Dome Spiral", "請先在 Job 模型上點選一個球面 (Face)。")
+        return
+    obj, face = sel[0].Object, sel[0].SubElementNames[0]
+    job = _find_job(obj)
+    if job is None:
+        QtWidgets.QMessageBox.warning(None, "Dome Spiral", "找不到包含此模型的 CAM Job。")
+        return
+    try:
+        sphere, theta_top = fc_dome_spiral.sphere_from_face(obj.Shape.getElement(face))
+    except ValueError as e:
+        QtWidgets.QMessageBox.warning(None, "Dome Spiral", f"這個面不能用：{e}")
+        return
+    dlg = Dialog(job, sphere, theta_top)
+    if not (dlg.exec() if hasattr(dlg, "exec") else dlg.exec_()):
+        return
+    tc = dlg.tcs[dlg.tc.currentIndex()]
+    doc = obj.Document
+    doc.openTransaction("Dome Spiral")
+    try:
+        op, info = fc_dome_spiral.add_dome_spiral_op(
+            job, tc, sphere=sphere, name=dlg.name.text() or "DomeSpiral",
+            theta_start_deg=theta_top, scallop=dlg.scallop.value(), apex_slowdown=dlg.slow.isChecked(),
+            beta_ref_deg=dlg.beta.value(), min_feed_ratio=dlg.fmin.value(), lead_radius=dlg.lead.value())
+        doc.commitTransaction()
+    except Exception:
+        doc.abortTransaction()
+        raise
+    doc.recompute()
+    App.Console.PrintMessage(f"Dome spiral: {op.Label}  {info['revs']} 圈, 3D 步距 {info['stepover_3d']} mm, "
+                             f"G1 {info['g1_length']} mm, 估算 {info['est_min']} min\n")
+
+
+main()

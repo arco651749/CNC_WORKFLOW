@@ -40,10 +40,20 @@ def scallop_stepover(scallop, tool_r, surface_r=None):
     return math.sqrt(8 * scallop / k)
 
 
-def sphere_root_flat_contours(sp, tool_r, z_top, dz=0.2, safe=None, feed=1200, plunge=300, climb=True):
+def _feed(f, units):
+    """feed_units="mm/s"：塞進 FreeCAD Path.Op.Custom 時用（Custom 文字的 F 被當 mm/s，後處理 ×60）"""
+    if units not in ("mm/min", "mm/s"):
+        raise ValueError("feed_units must be 'mm/min' or 'mm/s'")
+    return f / 60.0 if units == "mm/s" else f
+
+
+def sphere_root_flat_contours(sp, tool_r, z_top, dz=0.2, safe=None, feed=1200, plunge=300, climb=True,
+                              feed_units="mm/min"):
     """平底刀於球根逐層等高相切：刀心半徑 = r_s(z) + tool_r。
     球刀做不出凸台根部直角（最後一層接觸點在 z_floor 上方），用這道清角。
-    層間先在本層高度徑向外移，再下刀，避免平底面掃進球面。"""
+    層間先在本層高度徑向外移，再下刀，避免平底面掃進球面。
+    feed / plunge 以 mm/min 給；放進 FreeCAD Custom 工序時務必 feed_units="mm/s"。"""
+    feed, plunge = _feed(feed, feed_units), _feed(plunge, feed_units)
     safe = safe if safe is not None else sp.cz + sp.R + 6
     n = max(1, int(round((z_top - sp.z_floor) / dz)))
     zs = [z_top - k * (z_top - sp.z_floor) / n for k in range(n + 1)]
@@ -63,10 +73,13 @@ def sphere_root_flat_contours(sp, tool_r, z_top, dz=0.2, safe=None, feed=1200, p
 
 
 def sphere_spiral(sp, tool_r, theta_start_deg=90.0, scallop=0.003, chord=0.002, safe=None,
-                  feed=900, plunge=300, final_rev=True, climb=True):
+                  feed=900, plunge=300, final_rev=True, climb=True, feed_units="mm/min"):
     """球刀球心沿半徑 R + r 的球面螺旋下降（仰角 θ 每圈遞減 Δθ = s/R，等 3D 步距、零提刀）。
     theta_start_deg = 90 從頂點開始（整顆一條刀路）；結束於刀尖碰到 z_floor 的 θ。
+    整顆球面精修建議改用 dome_spiral.py（含頂點降速與切向進/退刀）。
+    feed / plunge 以 mm/min 給；放進 FreeCAD Custom 工序時務必 feed_units="mm/s"。
     回傳 (lines, info)"""
+    feed, plunge = _feed(feed, feed_units), _feed(plunge, feed_units)
     safe = safe if safe is not None else sp.cz + sp.R + 6
     Rc = sp.R + tool_r
     s = scallop_stepover(scallop, tool_r, sp.R)

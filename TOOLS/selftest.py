@@ -6,6 +6,8 @@ selftest.py — TOOLS 自我測試（以 case01 半球為基準）。需 freecad
   2. analytic_paths 球面螺旋 / 球根清角的刀位幾何（球心距離 = R + r，平底刀相切）
   3. heightmap_sim 對單一球刀刀位的切削形狀（解析解）
   4. gcode_parser 圓弧插補弦高
+  5. dome_spiral 整顆球面螺旋（刀位、切向進刀、頂點降速、F 單位、高度場殘料）
+  6. fc_dome_spiral 在雙刀 Job 中建立 Custom 工序，後處理後 F 單位正確
 """
 import os, sys, math, tempfile, functools
 print = functools.partial(print, flush=True)
@@ -79,5 +81,58 @@ open(tmp, "w").write("G0 X10 Y0 Z0\nG2 X10 Y0 I-10 J0\n")
 mv, _ = parse_nc(tmp, arc_tol=0.0005)
 sag = max(10 - math.hypot((m["p0"][0] + m["p1"][0]) / 2, (m["p0"][1] + m["p1"][1]) / 2) for m in mv if m.get("arc"))
 check("gcode_parser 整圈圓弧弦高 <= 0.0005", sag <= 0.0005 + 1e-9, f"sag {sag:.6f}")
+
+# 5. dome_spiral（純 Python）：球心在 R+r 球面、頂點 → z_floor、進刀弧相切且不入料、頂點降速、F 單位
+from dome_spiral import dome_spiral
+from heightmap_sim import simulate
+lines, info = dome_spiral(sp, 3.0, scallop=0.005, feed=900, plunge=300)
+open(tmp, "w").write("(Begin operation: D)\nM6 T2\n" + "\n".join(lines))
+mv, _ = parse_nc(tmp)
+g1 = [m for m in mv if m["g"] == 1]
+cd = [math.dist((m["p1"][0], m["p1"][1], m["p1"][2] + 3), (40, 40, 10)) - 28 for m in g1]
+check("dome_spiral 無任何 G1 進入 R+r 球面內", min(cd) > -1e-3, f"min dev {min(cd):.5f}")
+check("dome_spiral 最低點 = z_floor、通過頂點",
+      abs(min(m["p1"][2] for m in g1) - 10) < 1e-3 and min(math.hypot(m["p1"][0] - 40, m["p1"][1] - 40) for m in g1) < 0.01)
+# 進刀弧最後一段方向 = 螺旋第一段方向（相切）
+i0 = next(i for i, m in enumerate(g1) if abs(cd[i]) < 1e-4)
+def _dir(m):
+    v = [b - a for a, b in zip(m["p0"], m["p1"])]; n = math.sqrt(sum(c * c for c in v)); return [c / n for c in v]
+cosang = sum(a * b for a, b in zip(_dir(g1[i0]), _dir(g1[i0 + 1])))
+check("dome_spiral 切向進刀（進刀弧末段與螺旋首段夾角 < 5°）", cosang > math.cos(math.radians(5)), f"cos {cosang:.4f}")
+fs = [m["f"] for m in g1 if m["f"]]
+check("dome_spiral 頂點降速（頂點 0.5F、坡面 F）", min(f for f in fs if f > 300) == 450 and max(fs) == 900,
+      f"F {sorted(set(fs))[:3]}...{max(fs)}")
+l2, _ = dome_spiral(sp, 3.0, scallop=0.005, feed=900, plunge=300, feed_units="mm/s")
+check("dome_spiral feed_units=mm/s 寫 F/60", any(" F15.0000" in x for x in l2) and not any(" F900" in x for x in l2))
+sim = simulate(mv, {2: Tool("ball", 3.0)}, (14, 14, 9, 66, 66, 36), res=0.2, feeds={2: 900}, center_xy=(40, 40))
+Xs, Ys = np.meshgrid(sim.hm.xs, sim.hm.ys)
+Rr = np.hypot(Xs - 40, Ys - 40)
+e = (np.sqrt(Rr ** 2 + (sim.hm.H - 10) ** 2) - 25)[Rr < 24]
+check("dome_spiral 高度場：零過切、殘料 <= scallop + 量化", e.min() > -0.003 and e.max() < 0.0065 and not sim.gouges,
+      f"[{e.min():+.4f}, {e.max():+.4f}] gouges {len(sim.gouges)}")
+
+# 6. fc_dome_spiral（FreeCAD）：從球面建立 Custom 工序，後處理後 F = 900（不是 54000）
+import Path.Main.Job as PathJob
+from cam_helpers import setup_tc, add_tool_controller, post_grbl
+from fc_dome_spiral import add_dome_spiral_op, sphere_from_face
+doc = App.newDocument("selftest_dome")
+tgt = doc.addObject("Part::Feature", "Target"); tgt.Shape = shape; doc.recompute()
+job = PathJob.Create("Job", [tgt])
+setup_tc(job.Tools.Group[0], "T1", 1, 6.0, 12000, 1200, 300)
+tc2 = add_tool_controller(job, "ballend.fcstd", "T2 Ball", 2, 6.0, 16000, 900, 300)   # 兩把刀：測無頭多刀
+model = job.Model.Group[0]
+fsph = next(f"Face{i+1}" for i, f in enumerate(model.Shape.Faces) if f.Surface.__class__.__name__ == "Sphere")
+spf, th_top = sphere_from_face(model.Shape.getElement(fsph))
+check("fc_dome_spiral sphere_from_face", abs(spf.R - 25) < 1e-6 and abs(spf.z_floor - 10) < 1e-6 and th_top == 90.0,
+      f"{spf} theta_top {th_top}")
+op, finfo = add_dome_spiral_op(job, tc2, base=model, face=fsph, scallop=0.005, name="DomeSpiral")
+check("fc_dome_spiral 建立 Custom 工序", op.ToolController == tc2 and finfo["cmds"] > 1000 and op in job.Operations.Group,
+      f"cmds {finfo['cmds']}")
+ncp = os.path.join(tempfile.gettempdir(), "_selftest_dome.nc")
+post_grbl(job, ncp)
+mv, _ = parse_nc(ncp)
+fs = [m["f"] for m in mv if m["g"] == 1 and m["op"] == "DomeSpiral" and m["f"]]
+check("fc_dome_spiral 後處理 F 單位正確", fs and max(fs) == 900.0 and min(fs) == 300.0, f"F [{min(fs) if fs else None}, {max(fs) if fs else None}]")
+App.closeDocument(doc.Name)
 
 print("SELFTEST:", "OK" if not fails else f"NG {fails}")

@@ -40,22 +40,40 @@ def normal_error(X, Y, H, h):
 
 gate = RC.Gate()
 print("== Tier 1: toolpath coverage ==")
-RC.check_coverage(st2["op_stats"], [
+S = st2["op_stats"]
+DOME = any(k.startswith("T2_07") for k in S)          # cfg dome.enabled：整顆一條螺旋取代 T2_05 + T2_06
+rules = [
     dict(name="T1 頂面掃平深度", op="T1_01", key="minZ", eq=35.0),
     dict(name="T1 肩部精修到 Z10", op="T1_03", key="minZ", eq=10.0),
     dict(name="T1 外框到 Z0", op="T1_04", key="minZ", eq=0.0),
     dict(name="T1 外框偏置 = R (X min)", op="T1_04", key="minX", eq=-3.0, tol=0.01),
     dict(name="T1 外框偏置 = R (X max)", op="T1_04", key="maxX", eq=83.0, tol=0.01),
-    dict(name="T2 上半球到頂點 (maxZ)", op="T2_05", key="maxZ", ge=34.99),
-    dict(name="T2 上半球到頂點 (minR)", op="T2_05", key="minR", le=0.5),
-    dict(name="T2 下半球到 Z10", op="T2_06", key="minZ", eq=10.0, tol=0.005),
-    dict(name="T2 下半球球心半徑 >= 27.8", op="T2_06", key="maxR", ge=27.8),
-], gate)
-S = st2["op_stats"]
-up = next((v for k, v in S.items() if k.startswith("T2_05")), {})
-lo = next((v for k, v in S.items() if k.startswith("T2_06")), {})
-ov = lo.get("maxZ", 0) - up.get("minZ", 99)
-gate("T2 上下半球重疊 >= 1 mm (Z)", ov >= 1.0, f"overlap={ov:.2f} mm")
+]
+if DOME:
+    rules += [
+        # maxZ / maxR 會被空中的切向進/退刀弧拉高，不拿來判定；到頂點看 minR，曲面品質由 Tier 2/3 判定
+        dict(name="T2 球面螺旋通過頂點 (minR)", op="T2_07", key="minR", le=0.05),
+        dict(name="T2 球面螺旋到 Z10", op="T2_07", key="minZ", eq=10.0, tol=0.005),
+        dict(name="T2 球面螺旋球心半徑 >= 27.8", op="T2_07", key="maxR", ge=27.8),
+    ]
+else:
+    rules += [
+        dict(name="T2 上半球到頂點 (maxZ)", op="T2_05", key="maxZ", ge=34.99),
+        dict(name="T2 上半球到頂點 (minR)", op="T2_05", key="minR", le=0.5),
+        dict(name="T2 下半球到 Z10", op="T2_06", key="minZ", eq=10.0, tol=0.005),
+        dict(name="T2 下半球球心半徑 >= 27.8", op="T2_06", key="maxR", ge=27.8),
+    ]
+# 進給上限：抓 Custom 工序 F 單位錯誤（FreeCAD 把 Custom 文字的 F 當 mm/s → F54000 / F72000）
+FEED_MAX = {1: 1200.0, 2: 900.0}
+for k, v in S.items():
+    if v.get("maxF") is not None and v["tool"] in FEED_MAX:
+        rules.append(dict(name=f"進給上限 {k[:28]}", op=k, key="maxF", le=FEED_MAX[v["tool"]] * 1.001))
+RC.check_coverage(S, rules, gate)
+if not DOME:
+    up = next((v for k, v in S.items() if k.startswith("T2_05")), {})
+    lo = next((v for k, v in S.items() if k.startswith("T2_06")), {})
+    ov = lo.get("maxZ", 0) - up.get("minZ", 99)
+    gate("T2 上下半球重疊 >= 1 mm (Z)", ov >= 1.0, f"overlap={ov:.2f} mm")
 
 print("== Tier 2: overcut ==")
 F = RC.full_field_errors(H, xs, ys, target, normal_error_fn=normal_error)

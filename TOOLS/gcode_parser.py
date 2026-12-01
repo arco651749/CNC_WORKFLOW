@@ -12,6 +12,7 @@ gcode_parser.py — GRBL / 通用 RS-274 G-code 解析器（純 Python，不需 
          p0,p1 : 起點 / 終點 (x, y, z)，皆為刀尖座標
          line  : 原始行號（1 起算）
          arc   : True 表示由圓弧插補而來
+         f     : 當下的模態進給 F（mm/min；檔案中尚未出現 F 時為 None）
   ops:   工序名稱依出現順序
 
 支援: G0/G1/G2/G3 (XY 平面, I/J 增量圓心), G90/G91, 整圈圓弧, 螺旋圓弧 (Z 線性)。
@@ -30,6 +31,7 @@ def parse_nc(path, arc_tol=0.0005, start_pos=(0.0, 0.0, 50.0)):
     moves, ops = [], []
     pos = list(start_pos)
     g_mode, tool, op = 0, 0, "(start)"
+    feed = None                           # 模態進給 (mm/min，G94)
     absolute = True
     with open(path, encoding="utf-8") as f:
         for ln, raw in enumerate(f, 1):
@@ -54,6 +56,8 @@ def parse_nc(path, arc_tol=0.0005, start_pos=(0.0, 0.0, 50.0)):
                     gs.append(float(v))
                 elif k != "M":
                     vals[k] = float(v)
+            if "F" in vals:
+                feed = vals["F"]
             if "T" in vals and re.search(r"M0?6\b", code):
                 tool = int(vals["T"])
             for g in gs:
@@ -70,14 +74,14 @@ def parse_nc(path, arc_tol=0.0005, start_pos=(0.0, 0.0, 50.0)):
                 if a in vals:
                     tgt[i] = vals[a] if absolute else pos[i] + vals[a]
             if g_mode in (0, 1):
-                moves.append(dict(op=op, tool=tool, g=g_mode, p0=tuple(pos), p1=tuple(tgt), line=ln))
+                moves.append(dict(op=op, tool=tool, g=g_mode, p0=tuple(pos), p1=tuple(tgt), line=ln, f=feed))
             else:
-                moves.extend(_arc(pos, tgt, vals, g_mode, arc_tol, op, tool, ln))
+                moves.extend(_arc(pos, tgt, vals, g_mode, arc_tol, op, tool, ln, feed))
             pos = tgt
     return moves, ops
 
 
-def _arc(pos, tgt, vals, g_mode, arc_tol, op, tool, ln):
+def _arc(pos, tgt, vals, g_mode, arc_tol, op, tool, ln, feed=None):
     cx = pos[0] + vals.get("I", 0.0)
     cy = pos[1] + vals.get("J", 0.0)
     r = math.hypot(pos[0] - cx, pos[1] - cy)
@@ -99,6 +103,6 @@ def _arc(pos, tgt, vals, g_mode, arc_tol, op, tool, ln):
         t = k / n
         a = a0 + sweep * t
         p = tuple(tgt) if k == n else (cx + r * math.cos(a), cy + r * math.sin(a), pos[2] + (tgt[2] - pos[2]) * t)
-        out.append(dict(op=op, tool=tool, g=1, p0=prev, p1=p, line=ln, arc=True))
+        out.append(dict(op=op, tool=tool, g=1, p0=prev, p1=p, line=ln, arc=True, f=feed))
         prev = p
     return out
