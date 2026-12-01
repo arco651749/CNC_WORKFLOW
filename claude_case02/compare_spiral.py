@@ -9,6 +9,7 @@ compare_spiral.py — 螺旋精修方法比較（需 freecadcmd）
 公平條件：同一模型、同一把 Ø6 球刀（F900 / 下刀 F300）、同一殘料目標（3D 步距 √(8·0.005·3) = 0.346 mm；
 內建 Spiral 的 StepOver 設成同樣的 XY 間距），同一份半精加工毛坯（曲面上留 0.3 mm，底面已完成），
 都走「FreeCAD Job → grbl 後處理 → 解析 .nc → 高度場模擬」同一條路徑。
+評估範圍：曲面本身（殘料、過切，依坡度分帶）＋曲面周圍的底面（不得被切低超過 0.010 mm）；兩者都過、且無快移撞刀才 PASS。
 輸出: out/cmp_<case>_<method>.nc, out/cmp_<case>.json, out/cmp_<case>_<method>.png
 """
 import os, sys, json, math, time, functools
@@ -144,6 +145,16 @@ for meth, R in results.items():
     ok = feature & ~F["wall"]
     if CASE == "hemi":
         ok &= hm.H > 12.7                             # 球刀可達區（12.68 以下是球根，球刀物理上碰不到）
+    # 曲面周圍的底面（零件上、不在曲面範圍內）：只會被切低，不能過切
+    floor = part & ~feature & ~F["wall"]
+    ev = hm.H - TGT
+    floor_min = float(ev[floor].min()) if floor.any() else 0.0
+    floor_bad = int((ev[floor] < -0.010).sum())
+    if floor_bad:
+        jb, ib = np.unravel_index(np.argmin(np.where(floor, ev, np.inf)), ev.shape)
+        floor_at = [round(float(xs[ib]), 2), round(float(ys[jb]), 2)]
+    else:
+        floor_at = None
     bins = [(0, 30), (30, 45), (45, 60), (60, 75), (75, 90)]
     by_slope = {}
     for lo, hi in bins:
@@ -154,12 +165,16 @@ for meth, R in results.items():
     R.update(g1_mm=round(L, 1), est_min=round(tmin, 2), g1_mm_on_feature=round(Lf, 1), est_min_on_feature=round(tf, 2), minZ=round(minZ, 4), rapid_gouges=gouges,
              overcut_min=round(float(e[ok].min()), 4), residual_max=round(float(e[ok].max()), 4),
              area_gt_0_01=round(100 * float((e[ok] > 0.01).mean()), 2), area_gt_0_03=round(100 * float((e[ok] > 0.03).mean()), 2),
-             untouched_pct=round(100 * float((e[ok] > 0.25).mean()), 2), by_slope=by_slope)
-    RC.save_error_map(dict(F, err_n=np.where(feature, e, 0.0)), os.path.join(OUT, f"cmp_{CASE}_{meth}.png"),
+             untouched_pct=round(100 * float((e[ok] > 0.25).mean()), 2), by_slope=by_slope,
+             floor_overcut_min=round(floor_min, 4), floor_overcut_cells=floor_bad, floor_overcut_at=floor_at,
+             verdict="PASS" if (float(e[ok].min()) >= -0.010 and floor_bad == 0 and gouges == 0) else "NG")
+    RC.save_error_map(dict(F, err_n=np.where(feature, e, np.where(part, ev, 0.0))), os.path.join(OUT, f"cmp_{CASE}_{meth}.png"),
                       f"{CASE} / {meth}: normal error (mm)", vlim=0.05)
     print(f"  {meth:8s} est {R['est_min']:6.2f} min (on feature {R['est_min_on_feature']:6.2f})  G1 {R['g1_mm']:8.0f} mm  compute {R['compute_secs']:6.1f}s  "
           f"minZ {R['minZ']:.3f}  overcut {R['overcut_min']:+.4f}  residual max {R['residual_max']:+.4f}  "
           f">0.01 {R['area_gt_0_01']}%  >0.03 {R['area_gt_0_03']}%  untouched {R['untouched_pct']}%  gouges {gouges}")
+    print(f"           floor (around the surface): min {floor_min:+.4f}  cells < -0.010: {floor_bad}"
+          + (f" at {floor_at}" if floor_at else "") + f"   => {R['verdict']}")
     for k, v in by_slope.items():
         print(f"           slope {k:6s}: max {v['max']:+.4f}  p99 {v['p99']:+.4f}  ({v['cells']} cells)")
 for meth, R in results.items():
@@ -170,5 +185,6 @@ json.dump(allr, open(os.path.join(OUT, f"cmp_{CASE}.json"), "w"), indent=1)
 print("== summary", CASE)
 for m, R in allr.items():
     print(f"  {m:8s} compute {R['compute_secs']:7.1f}s  est {R['est_min']:6.2f} min (on feature {R['est_min_on_feature']:6.2f})  "
-          f"minZ {R['minZ']:.3f}  overcut {R['overcut_min']:+.4f}  residual max {R['residual_max']:+.4f}  >0.01 {R['area_gt_0_01']}%")
+          f"minZ {R['minZ']:.3f}  overcut {R['overcut_min']:+.4f}  floor {R.get('floor_overcut_min', float('nan')):+.4f}  "
+          f"residual max {R['residual_max']:+.4f}  >0.01 {R['area_gt_0_01']}%  {R.get('verdict', '?')}")
 print("COMPARE DONE")
