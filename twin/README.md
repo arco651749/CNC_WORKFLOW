@@ -21,6 +21,46 @@ G-code ──► sanitize_comments（error:93 防呆）──► grblHAL 模擬�
 | `setup_session.py` | `SetupSession`：上機前量測與加工中檢查（稜鏡校刀、探棒量高、相機全景、修 G-code、刀具檢查） |
 | `demo_case01.py` | case01 整支程式試機（`--setup vise|clamps`，完美對位） |
 | `demo_setup_case01.py` | 完整上機流程演練：毛坯位置、歪斜、墊板、刀長都未知，agent 自己量（含斷刀故障注入）；預設縮小版 case01（`--tag v7s`） |
+| `fc_twin.py` / `fc_render.py` | FreeCAD 版：同一個 grblHAL 軌跡在 v14 FreeCAD 實體上檢查干涉；FreeCAD GUI 出圖（xvfb） |
+
+## FreeCAD 版（`fc_twin.py`）：同一個 grblHAL 軌跡，直接在 v14 的 FreeCAD 實體上檢查
+
+不用 MuJoCo、不用匯出網格：`freecadcmd` 直接開 CNC-DESIGN 的 `CNC_v14_base.FCStd`，零件依 `12_toolhead_check_v14.py` 的分類跟著軸移動。
+API 和報告格式與 `CNCTwin` 相同（`set_tools` / `set_stock` / `add_fixture` / `run_gcode`），沒有相機／探棒（量測用 MuJoCo 版的 `SetupSession`）。
+
+```bash
+LANG=C.UTF-8 QT_QPA_PLATFORM=offscreen /opt/freecad11/bin/freecadcmd twin/fc_twin.py
+```
+
+```bash
+FC_FAULT=stickout LANG=C.UTF-8 QT_QPA_PLATFORM=offscreen /opt/freecad11/bin/freecadcmd twin/fc_twin.py
+```
+
+```bash
+FC_AXES="9.765,-62.265,-24.35" FC_ZOOM=160 xvfb-run -a -s "-screen 0 1600x1200x24" /opt/freecad11/bin/freecad twin/fc_render.py
+```
+
+- 第一個：縮小版 case01（v7sarc）完美對位試機，輸出 `twin/out/fc_case01_v7s/`（`report.json`、`final.npz`、grblHAL 軌跡快取 `grbl.pkl`，再跑只要檢查那段）。
+- 第二個：故障注入，T1 實際伸出 41.27、程式用名目 40 → 第 15609 行（T1_08 外框粗切）刀刃切進工作台，停下回報 `crash`。
+- 第三個：FreeCAD GUI 在虛擬螢幕上畫機台在某個姿勢 + 切削後毛坯（`FC_AXES` = 軸 X,Y,Z；`FC_ZOOM` = 拉近到刀尖的視野高度 mm）。
+
+干涉做法：每個姿勢先用 numpy 一次比完所有主軸頭 × 工作台零件的包圍盒（含 0.5 mm margin），只有重疊的零件對才做 B-rep `distToShape`；
+毛坯（一直在變）不轉實體，主軸頭零件表面取樣成 ≤ 0.5 mm 點雲和切削高度場比。凹形零件照 CAD 形狀算，不需要 `MIRROR_BRACKET_BOXES` 這種手補。
+
+同一支程式（case01 v7sarc，毛坯 82 × 82 × 25，四個壓板，Ø6 刀伸出 40）兩個版本的比較：
+
+| | MuJoCo 版 | FreeCAD 版 |
+| :--- | :--- | :--- |
+| 結果 | ok，38.82 min，0 撞機 | ok，38.81 min，0 撞機 |
+| 最近距離警告 | T1 刀刃 vs 台面 0.15 mm（第 15609 行） | 同（第 15609 行） |
+| 切除體積 | 121680.4 mm³ | 121680.4 mm³ |
+| grblHAL 模擬 | 371 s | 426 s（同一個模擬器，CPU 負載不同） |
+| 檢查（6 萬個姿勢） | 75 s | 240 s（B-rep 精確檢查只有 866 次、10.5 s；毛坯點雲 67 s） |
+| 幾何 | 網格凸包（凹形零件要手補方塊） | CAD 實體原樣 |
+| 相機／探棒／分割影像 | 有 | 沒有 |
+
+結論：碰撞判定兩者一致，FreeCAD 版約慢 3 倍但用的就是設計檔本身（設計改了不用重新匯出網格、不會有凸包誤判）；
+量測（校刀、探棒、全景）只有 MuJoCo 版能做。建議：上機流程用 MuJoCo 版，設計變更後或 MuJoCo 版報出貼邊／撞機時用 FreeCAD 版確認。
 
 ## 安裝（Linux / WSL；雲端容器已驗證）
 
