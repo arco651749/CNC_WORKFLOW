@@ -13,6 +13,7 @@ selftest.py — TOOLS 自我測試（以 case01 半球為基準）。需 freecad
   9. fc_surface_spiral 從實體面建立 Custom 工序（雙刀 Job）
  10. cl_paths.waterline_paths 精確等高線（小半球：球心偏差在 [-0.002, +0.005]，對照 OCL 外偏 0.04~0.35）
  11. cl_paths.scallop_paths 多峰（兩峰 + 分離小凸起）：找到所有峰、不入料、到底面、底面不被切低
+ 12. gcode_postprocess.fit_arcs 圓弧擬合：螺旋圓（Z 線性下降）擬合成 G2/G3，解析後的點仍在容差內
 """
 import os, sys, math, tempfile, functools
 print = functools.partial(print, flush=True)
@@ -236,5 +237,19 @@ check("scallop_paths 不入料、到底面、底面不被切低", ev.min() > -0.
       f"min err {ev.min():+.4f}")
 check("scallop_paths 曲面都有切到（無 > 0.15 的未加工區）", float((ev[feat] > 0.15).mean()) < 0.001,
       f"untouched {100 * float((ev[feat] > 0.15).mean()):.3f}%")
+
+# 12. 圓弧擬合
+from gcode_postprocess import fit_arcs
+hel = [(40 + 10 * math.cos(math.radians(a_)), 40 + 10 * math.sin(math.radians(a_)), 20.0 - a_ / 360) for a_ in range(0, 721, 3)]
+L0 = ["(Begin operation: A)", "M6 T2", "G0 X50 Y40 Z25", "G1 X50.0000 Y40.0000 Z20.0000 F900"] + \
+     [f"G1 X{x_:.4f} Y{y_:.4f} Z{z_:.4f}" for x_, y_, z_ in hel[1:]] + ["G0 Z30"]
+L1, sa = fit_arcs(L0, 0.002)
+open(tmp, "w").write("\n".join(L1))
+mv, _ = parse_nc(tmp)
+rdev = max(abs(math.hypot(m["p1"][0] - 40, m["p1"][1] - 40) - 10) for m in mv if m["g"] == 1 and m["p1"][2] < 20.01)
+zend = [m["p1"][2] for m in mv if m["g"] == 1][-1]
+check("fit_arcs 螺旋圓擬合成 G2/G3、解析後半徑誤差 < 0.002、終點正確",
+      sa["arcs"] >= 3 and len(L1) < 20 and rdev < 0.002 and abs(zend - 18.0) < 1e-3,
+      f"{len(L0)} -> {len(L1)} lines, {sa['arcs']} arcs, radial dev {rdev:.5f}")
 
 print("SELFTEST:", "OK" if not fails else f"NG {fails}")

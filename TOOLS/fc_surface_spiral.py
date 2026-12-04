@@ -42,12 +42,25 @@ def region_from_faces(faces, deflection=0.05):
     return dict(bbox=bb, center=top, z_top=ztop, z_floor=bb.ZMin, boundary=polys)
 
 
+_FIELD_CACHE = []          # [(key, (H, GX, GY, zlow))]，最多 2 份（每份約 50~100 MB）
+
+
 def build_field(shape, xmin, ymin, xmax, ymax, tool_r, res=0.1, deflection=0.002):
-    """整個模型在 [xmin, xmax]×[ymin, ymax] 的設計高度場（含每格斜率）→ CLField"""
-    xs = xmin + (np.arange(int(math.ceil((xmax - xmin) / res))) + 0.5) * res
-    ys = ymin + (np.arange(int(math.ceil((ymax - ymin) / res))) + 0.5) * res
-    zlow = shape.BoundBox.ZMin
-    h, mask, gx, gy = heightmap_from_shape(shape, xs, ys, floor_z=zlow, deflection=deflection, with_grad=True)
+    """整個模型在 [xmin, xmax]×[ymin, ymax] 的設計高度場（含每格斜率）→ CLField。
+    同一模型、同範圍、同解析度的高度場會快取重用（同一個 Job 的多道工序、可達性判定不必重算）；
+    刀具半徑不同只重建 CLField（很快）。"""
+    key = (shape.hashCode(), round(xmin, 6), round(ymin, 6), round(xmax, 6), round(ymax, 6), res, deflection,
+           round(shape.Volume, 6))
+    hit = next((v for k, v in _FIELD_CACHE if k == key), None)
+    if hit is None:
+        xs = xmin + (np.arange(int(math.ceil((xmax - xmin) / res))) + 0.5) * res
+        ys = ymin + (np.arange(int(math.ceil((ymax - ymin) / res))) + 0.5) * res
+        zlow = shape.BoundBox.ZMin
+        h, mask, gx, gy = heightmap_from_shape(shape, xs, ys, floor_z=zlow, deflection=deflection, with_grad=True)
+        hit = (h, gx, gy, zlow)
+        _FIELD_CACHE.insert(0, (key, hit))
+        del _FIELD_CACHE[2:]
+    h, gx, gy, zlow = hit
     return CLField(h, xmin, ymin, res, tool_r, outside_z=zlow, GX=gx, GY=gy)
 
 

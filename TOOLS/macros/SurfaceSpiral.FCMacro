@@ -6,7 +6,7 @@ SurfaceSpiral.FCMacro — FreeCAD 1.1 CAM：選一個或多個曲面（含自由
   1. 開啟含 CAM Job 的文件，在 3D 視窗點選 Job 模型上的曲面（Ctrl 多選）。
   2. 執行本巨集（Macro → Macros... → 選 SurfaceSpiral.FCMacro → Execute）。
   3. 對話框選球刀、殘料高度、底面高度等 → OK。會在 Job 裡新增一道 Custom 工序。
-     計算約 20~60 秒（建立設計高度場 + 規劃），完成前 FreeCAD 會暫時沒有回應。
+     計算約 20~60 秒（建立設計高度場 + 規劃），記憶體峰值 < 1 GB，完成前 FreeCAD 會暫時沒有回應。
 
 與內建 3D Surface Spiral 的差別：曲面上 3D 步距固定（陡坡自動排密）、刀尖降到底面那圈才停、
 最後等高繞一圈、切向進/退刀、頂點降速。球面請用 DomeSpiral.FCMacro（解析解，更快更準）。

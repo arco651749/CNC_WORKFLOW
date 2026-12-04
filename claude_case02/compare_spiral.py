@@ -44,7 +44,7 @@ if CASE == "hemi":
 elif CASE == "multipeak":
     import freeform_model as FM
     shape = FM.make_part(height_fn=FM.height_multipeak)
-    ALL = ["scallop", "surface"]
+    ALL = ["scallop", "surface", "rest"]
     XY = (-1.0, -1.0, 101.0, 81.0)
 else:
     import freeform_model as FM
@@ -81,6 +81,25 @@ for meth in METHODS:
     elif meth == "scallop":
         from fc_cl_paths import add_scallop_op
         op, info = add_scallop_op(job, tc, model, [fname], name="M_scallop", scallop=SCALLOP)
+    elif meth == "rest":
+        # 殘料加工：先 R3 等殘料精修，模擬出在製毛坯，再用 R1 小球刀只做殘料區
+        from fc_cl_paths import add_scallop_op, add_rest_op
+        op1, info1 = add_scallop_op(job, tc, model, [fname], name="M_scallop_r3", scallop=SCALLOP)
+        nc1 = os.path.join(OUT, f"cmp_{CASE}_rest_stage1.nc")
+        post_grbl(job, nc1)
+        res_s = 0.1
+        xs_s = XY[0] + (np.arange(int(round((XY[2] - XY[0]) / res_s))) + 0.5) * res_s
+        ys_s = XY[1] + (np.arange(int(round((XY[3] - XY[1]) / res_s))) + 0.5) * res_s
+        T_s, part_s = heightmap_from_shape(shape, xs_s, ys_s, floor_z=0.0, deflection=0.002)
+        hm_s = HeightMap(XY[0], XY[1], XY[2], XY[3], 40.0, res_s)
+        hm_s.H[:] = np.where(part_s & (T_s > Z_FLOOR + 0.001), T_s + 0.3, T_s)
+        for m_ in parse_nc(nc1)[0]:
+            if m_["tool"] == 2:
+                hm_s.carve(m_["p0"], m_["p1"], Tool("ball", R_TOOL))
+        tc3 = add_tool_controller(job, "ballend.fcstd", "T3 2mm Ball", 3, 2.0, 20000, 600, 200)
+        op, info = add_rest_op(job, tc3, model, [fname], name="M_rest_r1", stock_hm=(hm_s.H, XY[0], XY[1], res_s),
+                               rest_tol=0.01, scallop=0.003)
+        info["stage1"] = {k: info1[k] for k in ("est_min", "loops", "g1_length")}
     elif meth == "waterline":
         from fc_cl_paths import add_waterline_op
         op, info = add_waterline_op(job, tc, model, [fname], name="M_waterline", dz=0.25, z_top=30.0, z_bottom=12.7)
@@ -166,12 +185,13 @@ for meth, R in results.items():
     hm = HeightMap(XY[0], XY[1], XY[2], XY[3], 40.0, res)
     hm.H[:] = H0
     gouges, L, tmin, minZ, Lf, tf = 0, 0.0, 0.0, 1e9, 0.0, 0.0
+    TOOLMAP = {2: Tool("ball", R_TOOL), 3: Tool("ball", 1.0)} if meth == "rest" else {2: Tool("ball", R_TOOL)}
     for m in mv:
-        if m["tool"] != 2:
+        if m["tool"] not in TOOLMAP:
             continue
         d = math.dist(m["p0"], m["p1"])
         if m["g"] == 0:
-            if hm.penetration(m["p0"], m["p1"], Tool("ball", R_TOOL))[0] > 0.02:
+            if hm.penetration(m["p0"], m["p1"], TOOLMAP[m["tool"]])[0] > 0.02:
                 gouges += 1
             tmin += d / 3000.0
         else:
@@ -180,7 +200,7 @@ for meth, R in results.items():
             ii, jj = int((mx - XY[0]) / res), int((my - XY[1]) / res)
             if 0 <= ii < len(xs) and 0 <= jj < len(ys) and foot[jj, ii]:
                 Lf += d; tf += d / (m["f"] or FEED)
-        hm.carve(m["p0"], m["p1"], Tool("ball", R_TOOL))
+        hm.carve(m["p0"], m["p1"], TOOLMAP[m["tool"]])
     F = RC.full_field_errors(hm.H, xs, ys, TGT, normal_error_fn=normal_fn)
     e = F["err_n"]; slope = F["slope"]
     ok = feature & ~F["wall"]
@@ -210,6 +230,12 @@ for meth, R in results.items():
                           area_gt_0_01=round(100 * float((e[rc] > 0.01).mean()), 2) if rc.any() else None,
                           far_residual_max=round(float(e[far].max()), 4) if far.any() else None,
                           far_p99=round(float(np.percentile(e[far], 99)), 4) if far.any() else None)
+    um = feature & UNR & ~F["wall"]
+    if um.any():
+        R["in_r3_unreachable"] = dict(cells=int(um.sum()), residual_max=round(float(e[um].max()), 4),
+                                      p99=round(float(np.percentile(e[um], 99)), 4), gt_0_01=round(100 * float((e[um] > 0.01).mean()), 1))
+        print(f"  {meth:8s} in zone unreachable by R3: residual max {R['in_r3_unreachable']['residual_max']}  "
+              f"p99 {R['in_r3_unreachable']['p99']}  >0.01 {R['in_r3_unreachable']['gt_0_01']}%  ({um.sum()} cells)")
     if CASE == "hemi" and "waterline" in meth:
         cd = [math.sqrt((m["p1"][0] - 40) ** 2 + (m["p1"][1] - 40) ** 2 + (m["p1"][2] + 3 - 10) ** 2) - 28
               for m in mv if m["tool"] == 2 and m["g"] == 1 and 12.7 <= m["p1"][2] <= 30.0]
@@ -243,4 +269,9 @@ for m, R in allr.items():
     print(f"  {m:8s} compute {R['compute_secs']:7.1f}s  est {R['est_min']:6.2f} min (on feature {R['est_min_on_feature']:6.2f})  "
           f"minZ {R['minZ']:.3f}  overcut {R['overcut_min']:+.4f}  floor {R.get('floor_overcut_min', float('nan')):+.4f}  "
           f"residual max {R['residual_max']:+.4f}  >0.01 {R['area_gt_0_01']}%  {R.get('verdict', '?')}")
+try:
+    _pk = [int(l.split()[1]) // 1024 for l in open("/proc/self/status") if l.startswith("VmHWM")][0]
+    print(f"peak memory (RSS high-water mark): {_pk} MB")
+except Exception:
+    pass
 print("COMPARE DONE")

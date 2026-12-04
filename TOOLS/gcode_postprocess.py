@@ -4,7 +4,9 @@ gcode_postprocess.py — Stage 5 G-code 後處理最佳化（numpy，不需 Free
   1. 提刀高度分級：工序內「G0 Z上 → G0 XY... → 下刀」三段式，依「當下」殘留材料高度場
      算出移刀路徑下方最高材料 + clearance，取代固定 SafeHeight（不動工序首尾 / 換刀）
   2. 刪除零長度 G1
-  3. 共線微段壓縮（3D 偏差 ≤ col_tol，同進給）
+  3. 圓弧擬合（G2/G3，XY 圓弧 + Z 線性 = 螺旋圓弧）：連續 G1 點都在容差 arc_tol 內才換成圓弧，
+     G-code 行數大幅減少、控制器前瞻比較順（精確等高線每層同一個 Z，效果最好）
+  4. 共線微段壓縮（3D 偏差 ≤ col_tol，同進給）
 
     python gcode_postprocess.py in.nc out.nc --stock -1 -1 0 81 81 36 --tool 1 flat 3 --tool 2 ball 3
 
@@ -137,13 +139,136 @@ def compress_g1(lines, col_tol=0.002, max_run=200):
     return out, stats
 
 
-def optimize(src, dst, tools, stock, clearance=1.0, col_tol=0.002):
+def _arc_fit(P, tol, max_sweep, r_min, r_max):
+    """P: (n, 3) 連續點（含起點）。以首、中、末三點定 XY 圓，檢查所有點：XY 半徑偏差 ≤ tol、角度單調同向、
+    總掃角 ≤ max_sweep、Z 對角度線性 ≤ tol。
+    （原始點是曲線上的精確點、直線段才是近似，所以不檢查弦中點；圓弧比原本的折線更接近真實曲線。）
+    成功回傳 (cx, cy, cw)，否則 None。"""
+    import numpy as np
+    a, m, b = P[0, :2], P[len(P) // 2, :2], P[-1, :2]
+    d = 2 * (a[0] * (m[1] - b[1]) + m[0] * (b[1] - a[1]) + b[0] * (a[1] - m[1]))
+    if abs(d) < 1e-12:
+        return None
+    ux = ((a @ a) * (m[1] - b[1]) + (m @ m) * (b[1] - a[1]) + (b @ b) * (a[1] - m[1])) / d
+    uy = ((a @ a) * (b[0] - m[0]) + (m @ m) * (a[0] - b[0]) + (b @ b) * (m[0] - a[0])) / d
+    R = math.hypot(a[0] - ux, a[1] - uy)
+    if not (r_min <= R <= r_max):
+        return None
+    rr = np.hypot(P[:, 0] - ux, P[:, 1] - uy)
+    if np.abs(rr - R).max() > tol:
+        return None
+    th = np.unwrap(np.arctan2(P[:, 1] - uy, P[:, 0] - ux))
+    dth = np.diff(th)
+    if not ((dth > 1e-9).all() or (dth < -1e-9).all()):
+        return None
+    sweep = th[-1] - th[0]
+    if abs(sweep) > max_sweep:
+        return None
+    zp = P[0, 2] + (P[-1, 2] - P[0, 2]) * (th - th[0]) / sweep
+    if np.abs(P[:, 2] - zp).max() > tol:
+        return None
+    return ux, uy, sweep < 0
+
+
+def fit_arcs(lines, arc_tol=0.002, min_seg=4, max_sweep_deg=270.0, r_min=0.05, r_max=2000.0, decimals=4):
+    """連續的純 G1 行（同進給）擬合成 G2/G3。回傳 (out_lines, stats)"""
+    import numpy as np
+    out, pos = [], [0.0, 0.0, 50.0]
+    run = []
+    feed = None
+    stats = dict(arcs=0, g1_to_arcs=0)
+    fmt = f"{{:.{decimals}f}}"
+    max_sweep = math.radians(max_sweep_deg)
+
+    def emit_line(p, f):
+        out.append(f"G1 X{fmt.format(p[0])} Y{fmt.format(p[1])} Z{fmt.format(p[2])}" + (f" F{f:g}" if f is not None else ""))
+
+    def flush(start):
+        if not run:
+            return
+        P = np.array([start] + [q for q, _ in run])
+        F = [f for _, f in run]
+        n = len(run)
+        i = 0
+        while i < n:
+            best = None
+            j = i + min_seg
+            if j <= n:
+                hi = None
+                step = min_seg
+                while j <= n:                         # 指數成長找上限
+                    fit = _arc_fit(P[i:j + 1], arc_tol, max_sweep, r_min, r_max)
+                    if fit is None:
+                        hi = j
+                        break
+                    best = (j, fit)
+                    step *= 2
+                    j = i + step
+                if best is not None:
+                    lo = best[0]
+                    hi = min(hi if hi is not None else n + 1, n + 1)
+                    while hi - lo > 1:                # 二分找最長
+                        mid = (lo + hi) // 2
+                        fit = _arc_fit(P[i:mid + 1], arc_tol, max_sweep, r_min, r_max)
+                        if fit is None:
+                            hi = mid
+                        else:
+                            lo, best = mid, (mid, fit)
+            if best is None:
+                emit_line(P[i + 1], F[i])
+                i += 1
+                continue
+            j, (ux, uy, cw) = best
+            s0, e = P[i], P[j]
+            out.append(f"{'G2' if cw else 'G3'} X{fmt.format(e[0])} Y{fmt.format(e[1])} Z{fmt.format(e[2])} "
+                       f"I{fmt.format(ux - s0[0])} J{fmt.format(uy - s0[1])}" + (f" F{F[i]:g}" if F[i] is not None else ""))
+            stats["arcs"] += 1; stats["g1_to_arcs"] += j - i
+            i = j
+        run.clear()
+
+    run_start = list(pos)
+    for s in lines:
+        m = _g1.match(s.strip())
+        if m:
+            g = {k: float(v) for k, v in re.findall(r"([XYZF])([-+]?\d*\.?\d+)", m.group(1))}
+            p = [g.get("X", pos[0]), g.get("Y", pos[1]), g.get("Z", pos[2])]
+            f_new = g.get("F")
+            f_change = f_new is not None and f_new != feed
+            if f_change:
+                feed = f_new
+                if run:
+                    flush(run_start)
+            if not run:
+                run_start = list(pos)
+            run.append((p, feed if f_change else None))
+            pos = p
+            continue
+        flush(run_start)
+        out.append(s)
+        code = re.sub(r"\(.*?\)", "", s)
+        mf = re.search(r"F\s*([-+]?\d*\.?\d+)", code)
+        if mf and re.match(r"^G[0-3]\b", s.strip()):
+            feed = float(mf.group(1))
+        if re.match(r"^G[0-3]\b", s.strip()):
+            for ax, idx in (("X", 0), ("Y", 1), ("Z", 2)):
+                mm = re.search(ax + r"\s*([-+]?\d*\.?\d+)", code)
+                if mm:
+                    pos[idx] = float(mm.group(1))
+        run_start = list(pos)
+    flush(run_start)
+    return out, stats
+
+
+def optimize(src, dst, tools, stock, clearance=1.0, col_tol=0.002, arcs=True, arc_tol=0.002):
     lines = open(src, encoding="utf-8").read().split("\n")
     moves, _ = parse_nc(src)
     out, r1 = lower_retracts(lines, moves, tools, stock, clearance)
+    r3 = {}
+    if arcs:
+        out, r3 = fit_arcs(out, arc_tol)
     out, r2 = compress_g1(out, col_tol)
     open(dst, "w", encoding="utf-8").write("\n".join(out))
-    return dict(src=src, dst=dst, lines_before=len(lines), lines_after=len(out), **r1, **r2)
+    return dict(src=src, dst=dst, lines_before=len(lines), lines_after=len(out), **r1, **r3, **r2)
 
 
 if __name__ == "__main__":
@@ -153,6 +278,9 @@ if __name__ == "__main__":
     ap.add_argument("--tool", nargs=3, action="append", required=True, metavar=("NUM", "KIND", "RADIUS"))
     ap.add_argument("--clearance", type=float, default=1.0)
     ap.add_argument("--col-tol", type=float, default=0.002)
+    ap.add_argument("--no-arcs", action="store_true", help="不做圓弧擬合")
+    ap.add_argument("--arc-tol", type=float, default=0.002)
     a = ap.parse_args()
     tools = {int(n): Tool(k, float(r)) for n, k, r in a.tool}
-    print(json.dumps(optimize(a.src, a.dst, tools, tuple(a.stock), a.clearance, a.col_tol), indent=1))
+    print(json.dumps(optimize(a.src, a.dst, tools, tuple(a.stock), a.clearance, a.col_tol,
+                              arcs=not a.no_arcs, arc_tol=a.arc_tol), indent=1))

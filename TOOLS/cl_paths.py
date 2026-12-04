@@ -92,15 +92,23 @@ def contours(xs, ys, F, level, refine=None, valid=None):
         t = refine(px, py, qx, qy, t, fp - level, fq - level)
     ex = px + (qx - px) * t; ey = py + (qy - py) * t
     pos = {k: (ex[m], ey[m]) for m, k in enumerate(keys)}
-    # 線段定向：讓較高的一側在左（用該格雙線性梯度判斷），再串接
+    # 線段定向：讓「高於 level」的一側在左。直接由拓撲決定（不用數值梯度：遮罩處的 −1e30 會讓梯度方向與拓撲矛盾，
+    # 串接時迴圈斷掉）。每條線段不是切掉一個角，就是把格子分成兩半；看被切掉的角／那一半是否高於 level。
+    MID = {"S": (0.5, 0.0), "E": (1.0, 0.5), "N": (0.5, 1.0), "W": (0.0, 0.5)}
+    CORNER = {"a": (0.0, 0.0), "b": (1.0, 0.0), "c": (1.0, 1.0), "d": (0.0, 1.0)}
+    CUT = {frozenset("SW"): "a", frozenset("SE"): "b", frozenset("EN"): "c", frozenset("NW"): "d"}
+    HALF = {frozenset("SN"): "ad", frozenset("WE"): "ab"}
     nxt = {}
     for j, i, e1, e2 in segs:
+        bits = {"a": bool(B[j, i]), "b": bool(B[j, i + 1]), "c": bool(B[j + 1, i + 1]), "d": bool(B[j + 1, i])}
+        key = frozenset(e1 + e2)
+        refs = CUT.get(key) or HALF[key]
+        inside = bits[refs[0]]
+        px_, py_ = MID[e1]; qx_, qy_ = MID[e2]
+        cx_ = sum(CORNER[r][0] for r in refs) / len(refs); cy_ = sum(CORNER[r][1] for r in refs) / len(refs)
+        left = (qx_ - px_) * (cy_ - py_) - (qy_ - py_) * (cx_ - px_) > 0       # 參考角在 e1→e2 的左邊？
         k1, k2 = eid(e1, j, i), eid(e2, j, i)
-        (x1, y1), (x2, y2) = pos[k1], pos[k2]
-        u = ((x1 + x2) / 2 - xs[i]) / g_x; v = ((y1 + y2) / 2 - ys[j]) / g_y
-        fa, fb, fc, fd = Fv[j, i], Fv[j, i + 1], Fv[j + 1, i + 1], Fv[j + 1, i]
-        gx = (1 - v) * (fb - fa) + v * (fc - fd); gy = (1 - u) * (fd - fa) + u * (fc - fb)
-        if (-(y2 - y1)) * gx + (x2 - x1) * gy < 0:
+        if left != inside:
             k1, k2 = k2, k1
         nxt[k1] = k2
     out, seen = [], set()

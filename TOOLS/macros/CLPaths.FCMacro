@@ -1,15 +1,17 @@
 # -*- coding: utf-8 -*-
 """
-CLPaths.FCMacro — FreeCAD 1.1 CAM：等殘料精修（scallop） / 精確等高線（cl_paths）
+CLPaths.FCMacro — FreeCAD 1.1 CAM：等殘料精修（scallop）/ 精確等高線（exact waterline）/ 殘料加工（rest）
 
 用法：
   1. 開啟含 CAM Job 的文件，在 3D 視窗點選 Job 模型上的曲面（Ctrl 多選）。
   2. 執行本巨集 → 選方法：
-     等殘料（scallop）：曲面上等間距的環狀刀路，每個凸起各自往內收，多峰、不規則外框、孔都能處理；
+     等殘料精修（scallop）：曲面上等間距的環狀刀路，每個凸起各自往內收，多峰、不規則外框、孔都能處理；
                        最後一圈是底緣等高圈。適合大部分曲面精修。
      精確等高線（exact waterline）：一層一層的等高線，交點逐一精修，沒有 FreeCAD OCL Waterline 的外偏。
-                       適合陡壁（> 45°）；平緩頂部請另配等殘料。
-  3. 計算約 1~3 分鐘（建立設計高度場 + CL 格點），完成前 FreeCAD 會暫時沒有回應。
+                       適合陡壁（> 45°）；平緩頂部請另配等殘料精修。
+     殘料加工（rest）：先模擬 Job 目前所有工序得到在製毛坯，再用選的（較小的）球刀只在仍高於設計面
+                       「殘料容差」以上的區域做等殘料精修（大刀碰不到的凹角、窄谷）。請排在大刀精修之後。
+  3. 計算約 20~60 秒（100 × 80 的件；陡壁多時較久），記憶體峰值 < 1 GB，完成前 FreeCAD 會暫時沒有回應。
      完成後在報告視窗顯示：圈數、估算時間、球刀碰不到的比例（> 0 表示需要更小的刀）。
 
 安裝：同 DomeSpiral.FCMacro（複製到使用者巨集資料夾時請設定 TOOLS_DIR）。
@@ -52,11 +54,12 @@ def _find_job(obj):
 class Dialog(QtWidgets.QDialog):
     def __init__(self, job, reg, faces):
         super().__init__(Gui.getMainWindow())
-        self.setWindowTitle("等殘料精修（scallop）/ 精確等高線（exact waterline）")
+        self.setWindowTitle("等殘料精修（scallop）/ 精確等高線（exact waterline）/ 殘料加工（rest）")
         lay = QtWidgets.QFormLayout(self)
         lay.addRow(QtWidgets.QLabel(f"曲面 {', '.join(faces)}\n高度 {reg['z_floor']:.3f} ~ {reg['z_top']:.3f}"))
         self.method = QtWidgets.QComboBox()
-        self.method.addItems(["等殘料精修（scallop，一般曲面）", "精確等高線（exact waterline，陡壁）"])
+        self.method.addItems(["等殘料精修（scallop，一般曲面）", "精確等高線（exact waterline，陡壁）",
+                              "殘料加工（rest，小球刀補大刀碰不到的地方）"])
         lay.addRow("方法", self.method)
         self.tcs = list(job.Tools.Group)
         self.tc = QtWidgets.QComboBox()
@@ -73,6 +76,7 @@ class Dialog(QtWidgets.QDialog):
         self.scallop = dbl(0.005, 0.0005, 0.2, 4, 0.001); lay.addRow("等殘料：殘料高度 (mm)", self.scallop)
         self.zf = dbl(reg["z_floor"], -1e4, 1e4, 3, 0.1); lay.addRow("底面高度 z_floor", self.zf)
         self.dz = dbl(0.25, 0.02, 5.0, 3, 0.05); lay.addRow("等高線：層距 dz (mm)", self.dz)
+        self.rtol = dbl(0.01, 0.002, 1.0, 3, 0.005); lay.addRow("殘料加工：殘料容差 (mm)", self.rtol)
         self.zt = dbl(reg["z_top"] - 0.25, -1e4, 1e4, 3, 0.5); lay.addRow("等高線：最高層 Z", self.zt)
         self.slow = QtWidgets.QCheckBox("頂點附近降低進給（等殘料）"); self.slow.setChecked(True); lay.addRow(self.slow)
         self.lead = dbl(3.0, 0.5, 50.0, 2, 0.5); lay.addRow("切向進/退刀弧半徑 (mm)", self.lead)
@@ -81,7 +85,8 @@ class Dialog(QtWidgets.QDialog):
         self.name = QtWidgets.QLineEdit("Scallop"); lay.addRow("工序名稱", self.name)
         # 工序預設名稱跟著方法（使用者改過名稱就不再自動改）
         self.method.currentIndexChanged.connect(
-            lambda i: self.name.setText(["Scallop", "ExactWaterline"][i]) if self.name.text() in ("Scallop", "ExactWaterline") else None)
+            lambda i: self.name.setText(["Scallop", "ExactWaterline", "Rest"][i])
+            if self.name.text() in ("Scallop", "ExactWaterline", "Rest") else None)
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
         bb.accepted.connect(self.accept); bb.rejected.connect(self.reject)
         lay.addRow(bb)
@@ -119,6 +124,11 @@ def main():
                                                   scallop=dlg.scallop.value(), z_floor=dlg.zf.value(), res=res,
                                                   apex_slowdown=dlg.slow.isChecked(), lead_radius=dlg.lead.value())
             msg = f"{info['loops']} 圈（{info['peaks']} 個峰），3D 步距 {info['stepover_3d']} mm"
+        elif dlg.method.currentIndex() == 2:
+            op, info = fc_cl_paths.add_rest_op(job, tc, obj, faces, name=dlg.name.text() or "Rest",
+                                               rest_tol=dlg.rtol.value(), scallop=dlg.scallop.value(), z_floor=dlg.zf.value(),
+                                               res=res, apex_slowdown=dlg.slow.isChecked(), lead_radius=dlg.lead.value())
+            msg = f"殘料區 {info['rest_area_mm2']} mm²（{info['rest_patches']} 塊），{info['loops']} 圈"
         else:
             op, info = fc_cl_paths.add_waterline_op(job, tc, obj, faces, name=dlg.name.text() or "ExactWaterline",
                                                     dz=dlg.dz.value(), z_top=dlg.zt.value(), z_bottom=dlg.zf.value() + 1e-3,
@@ -133,7 +143,7 @@ def main():
     doc.recompute()
     App.Console.PrintMessage(f"{op.Label}: {msg}, G1 {info['g1_length']} mm, 估算 {info['est_min']} min, "
                              f"抬刀 {info['retracts']} 次, 球刀碰不到 {info['unreachable_pct']}%, 計算 {info['total_secs']} s\n")
-    if info["unreachable_pct"] > 0.5:
+    if dlg.method.currentIndex() != 2 and info["unreachable_pct"] > 0.5:
         QtWidgets.QMessageBox.information(None, "CL paths", f"選取面約 {info['unreachable_pct']}% 球刀物理上碰不到"
                                           "（凹面半徑小於刀具半徑或根部直角），需要更小的刀或平底刀清角。")
 
