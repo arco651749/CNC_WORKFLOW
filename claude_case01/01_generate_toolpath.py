@@ -1,5 +1,5 @@
 """
-Stage 1 - 01_generate_toolpath.py（case01：80x80x10 底座 + R25 凸半球；呼叫 ../TOOLS）
+Stage 1 - 01_generate_toolpath.py（case01：80x80x10 底座 + R25 凸半球；cfg "model" 可改尺寸，見 case_geom.py；呼叫 ../TOOLS）
 
 用法:  set CASE_CFG=cfg_v4.json   (可選，覆寫 CFG)
        freecadcmd.exe 01_generate_toolpath.py
@@ -11,6 +11,8 @@ import Part
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "TOOLS"))
+sys.path.insert(0, HERE)
+import case_geom
 from cam_helpers import setup_tc, add_tool_controller, clear_expr, timed_recompute, post_grbl, using_tc
 import analytic_paths as AP
 
@@ -19,6 +21,7 @@ os.makedirs(OUT, exist_ok=True)
 
 CFG = {
     "tag": "raw",
+    "model": dict(case_geom.DEFAULT),   # 底座邊長、厚、半球半徑（case_geom.py）
     "stock_ext": dict(ExtXneg=1, ExtXpos=1, ExtYneg=1, ExtYpos=1, ExtZneg=0, ExtZpos=1),
     "t1": dict(dia=6.0, rpm=12000, feed=1200, plunge=300),
     "t2": dict(dia=6.0, rpm=16000, feed=900, plunge=300),
@@ -27,7 +30,7 @@ CFG = {
     # 粗銑：Adaptive（恆定切削負載，模型感知）；keep_down=0 避免穿料 G0
     "rough": dict(enabled=True, stepdown=2.0, stepover=20, model_aware=True, keep_down=0.0),
     # 球根清角：T1 平底刀解析等高（球刀物理上做不出直角根部）
-    "root": dict(enabled=True, z_top=13.0, dz=0.2),
+    "root": dict(enabled=True, z_top=None, dz=0.2),     # z_top None = case_geom.root_z_top()（原版 13）
     # 上半球：3D Surface
     "upper": dict(pattern="ZigZag", stepover=6.0, sample=0.5, angle=45.0,
                   boundary_adjust=3.6, final_z=19.0),
@@ -52,15 +55,18 @@ if _cfg:
             else:
                 CFG[k] = v
 
+G = case_geom.from_cfg(CFG)
+CFG["model"] = G.as_dict()
 report = {"cfg": CFG, "ops": []}
 PER = CFG["perimeter"]
 T0 = time.time()
-SPHERE = AP.Sphere(cx=40, cy=40, cz=10, R=25, z_floor=10)
+ZB, ZT, SAFE = G.base, G.ztop, G.safe
+SPHERE = AP.Sphere(cx=G.cx, cy=G.cy, cz=ZB, R=G.R, z_floor=ZB)
 
 # ---------------------------------------------------------------- 模型
 doc = App.newDocument("case01")
-box = Part.makeBox(80, 80, 10)
-hemi = Part.makeSphere(25, App.Vector(40, 40, 10), App.Vector(0, 0, 1), 0, 90)
+box = Part.makeBox(G.size, G.size, ZB)
+hemi = Part.makeSphere(G.R, App.Vector(G.cx, G.cy, ZB), App.Vector(0, 0, 1), 0, 90)
 shape = box.fuse(hemi).removeSplitter()
 target = doc.addObject("Part::Feature", "Target")
 target.Shape = shape
@@ -69,7 +75,7 @@ F_TOP = F_SPH = None
 for i, f in enumerate(shape.Faces):
     if f.Surface.__class__.__name__ == "Sphere":
         F_SPH = f"Face{i+1}"
-    elif abs(f.CenterOfMass.z - 10) < 1e-6 and abs(f.normalAt(0, 0).z - 1) < 1e-6:
+    elif abs(f.CenterOfMass.z - ZB) < 1e-6 and abs(f.normalAt(0, 0).z - 1) < 1e-6:
         F_TOP = f"Face{i+1}"
 report["target_volume"] = shape.Volume
 print("faces: shoulder", F_TOP, "sphere", F_SPH, "vol", round(shape.Volume, 2))
@@ -97,7 +103,7 @@ print("stock", job.Stock.Shape.BoundBox)
 
 ops_t1, ops_t2 = [], []
 
-# 1. 頂面掃平 36 -> 35（MillFace 無 Base 時無頭模式刀路為空）
+# 1. 頂面掃平 毛坯頂 -> 成品頂（原版 36 -> 35；MillFace 無 Base 時無頭模式刀路為空）
 op = OpFace.Create("T1_01_TopFacing")
 op.ToolController = tc1
 op.BoundaryShape = "Stock"
@@ -125,13 +131,13 @@ if CFG["rough"]["enabled"]:
     clear_expr(op)
     op.StartDepth = STOCK_TOP - 1.0
     # 外框最後銑時，粗銑只到底座頂面高度：毛坯每邊只多 1 mm，粗到 Z0 等於粗銑時就把工件切離料框
-    op.FinalDepth = 10.0 if PER["last"] else 0.0
+    op.FinalDepth = ZB if PER["last"] else 0.0
     op.StepDown = r["stepdown"]
     op.Tolerance = 0.1
     op.KeepToolDownRatio = r["keep_down"]
     ops_t1.append(op)
 
-# 3. 底座肩部平面精修 10.3 -> 10.0（避讓半球）
+# 3. 底座肩部平面精修 底座頂 + 0.3 -> 底座頂（避讓半球）
 op = OpFace.Create("T1_03_ShoulderFinish")
 op.ToolController = tc1
 op.BoundaryShape = "Stock"
@@ -139,8 +145,8 @@ op.ClearEdges = True
 op.Base = [(model, [F_TOP])]
 op.ExcludeRaisedAreas = True
 clear_expr(op)
-op.StartDepth = 10.0 + CFG["leave_z"]
-op.FinalDepth = 10.0
+op.StartDepth = ZB + CFG["leave_z"]
+op.FinalDepth = ZB
 op.StepDown = CFG["leave_z"]
 op.StepOver = 30
 ops_t1.append(op)
@@ -163,7 +169,7 @@ def make_perimeter(name, offset, start_z, stepdown):
 
 
 if PER["enabled"] and not PER["last"]:
-    ops_t1.append(make_perimeter("T1_04_PerimeterFinish", 0.0, 10.0, 10.0))
+    ops_t1.append(make_perimeter("T1_04_PerimeterFinish", 0.0, ZB, ZB))
 
 # 5. 球根清角（解析，Custom op）
 if CFG["root"]["enabled"]:
@@ -171,8 +177,8 @@ if CFG["root"]["enabled"]:
     op = OpCustom.Create("T1_05_DomeRoot_FlatContour")
     op.ToolController = tc1
     op.Source = "Text"
-    op.Gcode = AP.sphere_root_flat_contours(SPHERE, tool_r=t1["dia"] / 2, z_top=rt["z_top"], dz=rt["dz"],
-                                            safe=41.0, feed=t1["feed"], plunge=t1["plunge"], feed_units="mm/s")
+    op.Gcode = AP.sphere_root_flat_contours(SPHERE, tool_r=t1["dia"] / 2, z_top=rt["z_top"] or G.root_z_top(t1["dia"] / 2),
+                                            dz=rt["dz"], safe=SAFE, feed=t1["feed"], plunge=t1["plunge"], feed_units="mm/s")
     ops_t1.append(op)
 
 # T2 球刀工序先用 tc1 建立（避開無頭雙刀 UnboundLocalError），之後再換 tc2
@@ -195,7 +201,7 @@ if not DOME:
     op.OptimizeStepOverTransitions = True
     op.CircularUseG2G3 = False
     clear_expr(op)
-    op.StartDepth = 35.0
+    op.StartDepth = ZT
     op.FinalDepth = u["final_z"]
     ops_t2.append(op)
 
@@ -205,7 +211,7 @@ if not DOME:
         op.ToolController = tc1
         op.Source = "Text"
         lines, info = AP.sphere_spiral(SPHERE, tool_r=t2["dia"] / 2, theta_start_deg=l["theta_start"],
-                                       scallop=l["scallop"], safe=41.0, feed=t2["feed"], plunge=t2["plunge"],
+                                       scallop=l["scallop"], safe=SAFE, feed=t2["feed"], plunge=t2["plunge"],
                                        feed_units="mm/s")
         op.Gcode = lines
         report["lower_spiral"] = info
@@ -238,7 +244,7 @@ if DOME:   # 整顆球面一條螺旋：直接從模型的球面建立（fc_dome
     op, info = add_dome_spiral_op(job, tc2, base=model, face=F_SPH, name="T2_07_DomeSpiral",
                                   scallop=d["scallop"], apex_slowdown=d["apex_slowdown"], beta_ref_deg=d["beta_ref"],
                                   min_feed_ratio=d["min_ratio"], lead_radius=d["lead"], final_rev=d["final_rev"],
-                                  safe_z=41.0)
+                                  safe_z=SAFE)
     ops_t2.append(op)
     report["dome_spiral"] = info
     print("  dome spiral:", {k: v for k, v in info.items() if k != "feed_profile"})
@@ -247,8 +253,8 @@ if DOME:   # 整顆球面一條螺旋：直接從模型的球面建立（fc_dome
 ops_t1b = []
 if PER["enabled"] and PER["last"]:
     with using_tc(tc1):
-        ops_t1b.append(make_perimeter("T1_08_PerimeterRough", PER["rough_offset"], 10.0, PER["stepdown"]))
-        ops_t1b.append(make_perimeter("T1_09_PerimeterFinish", 0.0, 10.0, 10.0 - PER["skin"]))
+        ops_t1b.append(make_perimeter("T1_08_PerimeterRough", PER["rough_offset"], ZB, PER["stepdown"]))
+        ops_t1b.append(make_perimeter("T1_09_PerimeterFinish", 0.0, ZB, ZB - PER["skin"]))
     for op in ops_t1b:
         op.ToolController = tc1
 

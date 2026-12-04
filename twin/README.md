@@ -20,7 +20,7 @@ G-code ──► sanitize_comments（error:93 防呆）──► grblHAL 模擬�
 | `cnc_twin.py` | `CNCTwin`：機台 + 刀具 + 毛坯 + 夾具，`run_gcode()` 試機，`render()` 截圖 |
 | `setup_session.py` | `SetupSession`：上機前量測與加工中檢查（稜鏡校刀、探棒量高、相機全景、修 G-code、刀具檢查） |
 | `demo_case01.py` | case01 整支程式試機（`--setup vise|clamps`，完美對位） |
-| `demo_setup_case01.py` | 完整上機流程演練：毛坯位置、歪斜、墊板、刀長都未知，agent 自己量（含斷刀故障注入） |
+| `demo_setup_case01.py` | 完整上機流程演練：毛坯位置、歪斜、墊板、刀長都未知，agent 自己量（含斷刀故障注入）；預設縮小版 case01（`--tag v7s`） |
 
 ## 安裝（Linux / WSL；雲端容器已驗證）
 
@@ -118,7 +118,8 @@ chk = ses.tool_check(2)
 刀長補正 = 伸出 ER11 螺帽的長度（`G43.1 Z+伸出長`）。
 
 量測時發現的機台限制：
-- **相機焦平面最高只到台面上 30 mm**（Z +50）。case01 毛坯 36 mm 高，全景只能離焦 6~11 mm 拍（`defocus_mm`）；遠心鏡頭倍率不變，邊緣位置仍準但會模糊。
+- **相機焦平面最高只到台面上 30 mm**（Z +50）。原版 case01 毛坯 36 mm 高，全景只能離焦 6~11 mm 拍（`defocus_mm`）；遠心鏡頭倍率不變，邊緣位置仍準但會模糊。
+  所以 `demo_setup_case01.py` 預設用縮小版 case01（`--tag v7s`，毛坯 82 × 82 × 25，和 v14 設計工件同高）：頂面 z 137（墊 2 mm），全景對焦。
 - **校刀位置刀尖離稜鏡座底板約 2 mm**。刀比猜的長超過約 2 mm 就會撞到稜鏡座，所以第一次先讓刀尖偏高 5 mm 再找。
 - 探棒伸出時球心只比刀尖低約 3.5 mm（伸出 40 的刀）；刀子在探針右後方 (43.5, 53) mm，探測點要選在刀子不會壓到工件的位置。
 - MuJoCo 對網格用凸包：稜鏡座（凹形）的凸包在校刀位置高出約 3 mm，twin 改用 CAD 尺寸的方塊（`MIRROR_BRACKET_BOXES`）。

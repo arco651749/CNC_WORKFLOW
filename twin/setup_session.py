@@ -203,6 +203,7 @@ class SetupSession:
                 if ax["Z"] > SAFE_Z:                                  # 焦平面最高只到台面上 30（Z +50）：高的工件只能離焦拍
                     ax["Z"] = SAFE_Z
                 self._plan([{"op": "move", "X": ax["X"], "Y": ax["Y"], "Z": ax["Z"]}], f"panorama ({cx:.1f}, {cy:.1f})")
+                focus_plane = self.sb.where()["camera_focus"][2]       # 拍照當下的焦平面
                 mujoco.mj_forward(self.sb.m, self.sb.d)
                 r.update_scene(self.sb.d, "cam", scene_option=opt)
                 r.scene.flags[mujoco.mjtRndFlag.mjRND_SHADOW] = False
@@ -217,7 +218,6 @@ class SetupSession:
         path = os.path.join(self.out, name + ".png")
         Image.fromarray(mosaic).save(path)
         stock, fixtures = _find_parts(mosaic, x0, y1, mm_per_px)
-        focus_plane = self.sb.where()["camera_focus"][2]
         defocus = round(z_focus - focus_plane, 3)
         return dict(image=path, images=n_img, mm_per_px=mm_per_px, region=[x0, y0, x1, y1], stock=stock, fixtures=fixtures,
                     focus_plane_z=round(focus_plane, 3), defocus_mm=defocus, in_focus=abs(defocus) <= CAM["dof"] / 2)

@@ -1,11 +1,14 @@
 """
 demo_setup_case01.py — 完整上機流程演練：校刀 → 量工件高度 → 拍全景 → 修 G-code → grblHAL 加工 → 刀具檢查
 
-    python3 twin/demo_setup_case01.py [nc] [--out DIR] [--video] [--no-fault] [--naive]
+    python3 twin/demo_setup_case01.py [--tag v7s] [nc] [--out DIR] [--video] [--no-fault] [--naive]
 
-情境（真相，agent 不知道）：毛坯實際位置偏了 (+2.37, −1.84) mm、歪 0.6°、底下墊了 5 mm 犧牲板；
+預設用縮小版 case01（tag v7s：80 × 80 × 5 底座 + R19 半球，毛坯 82 × 82 × 25，和 CNC-DESIGN sandbox 的工件同高，
+頂面在相機焦平面範圍內）。--tag v6 = 原版（毛坯 36 高，相機只能離焦拍）。尺寸讀 claude_case01/out/stage1_<tag>.json。
+
+情境（真相，agent 不知道）：毛坯實際位置偏了 (+2.37, −1.84) mm、歪 0.6°、底下墊了 2 mm 犧牲板；
 T1 伸出 41.27、T2 伸出 33.60（名目都是 40）；T2 在半球螺旋精修中途斷掉 1.8 mm（--no-fault 關掉）。
-agent 只知道名目值：毛坯 82 × 82 × 36 放在台面 (−40, −40) 附近、刀具伸出約 40。
+agent 只知道名目值：毛坯尺寸、放在台面 (−40, −40) 附近、刀具伸出約 40。
 
 --naive：另外用名目值（不量測）直接跑一次，看會發生什麼。
 """
@@ -24,27 +27,45 @@ sys.path.insert(0, os.path.join(HERE, "..", "TOOLS"))
 from cnc_twin import CNCTwin, MAN                    # noqa: E402
 from setup_session import SetupSession              # noqa: E402
 from gcode_postprocess import sanitize_comments     # noqa: E402
+sys.path.insert(0, os.path.join(HERE, "..", "claude_case01"))
+import case_geom                                    # noqa: E402
 
 ap = argparse.ArgumentParser()
-ap.add_argument("nc", nargs="?", default=os.path.join(HERE, "..", "claude_case01", "out", "case01_v6arc.nc"))
+ap.add_argument("nc", nargs="?", default=None, help="預設 claude_case01/out/case01_<tag>arc.nc")
+ap.add_argument("--tag", default="v7s")
 ap.add_argument("--out", default=os.path.join(HERE, "out", "setup_case01"))
 ap.add_argument("--video", action="store_true")
 ap.add_argument("--no-fault", action="store_true")
 ap.add_argument("--naive", action="store_true")
 a = ap.parse_args()
+a.nc = a.nc or os.path.join(HERE, "..", "claude_case01", "out", f"case01_{a.tag}arc.nc")
 os.makedirs(a.out, exist_ok=True)
+G = case_geom.from_tag(a.tag)
 
 # ---------------------------------------------------------------- 名目值（agent 知道的）
-STOCK_SIZE, STOCK_MIN = (82.0, 82.0, 36.0), (-1.0, -1.0, 0.0)      # 設計座標（case01 Job）
+STOCK_MIN = tuple(G.stock[:3])                                      # 設計座標（case01 Job）
+STOCK_SIZE = tuple(G.stock[k + 3] - G.stock[k] for k in range(3))
 NOMINAL_ORIGIN = (-40.0, -40.0, 110.0)                              # 設計原點大約在工作台這裡
 NOMINAL_STICKOUT = 40.0
 # ---------------------------------------------------------------- 真相（只有 twin 知道）
-TRUE_ORIGIN = (-37.63, -41.84, 115.0)
+TRUE_ORIGIN = (-37.63, -41.84, 112.0)                               # 底下墊 2 mm
 TRUE_YAW = 0.6
 TRUE_TOOLS = {1: dict(kind="flat", d=6, flute=22, stickout=41.27),
               2: dict(kind="ball", d=6, flute=22, stickout=33.60)}
+
+
+
+def op_lines(nc, name):
+    """工序 name 在 nc 裡的行號範圍"""
+    L = open(nc, encoding="utf-8").read().split("\n")
+    i0 = next(i for i, l in enumerate(L) if l.startswith("(Begin operation: " + name))
+    i1 = next((i for i in range(i0 + 1, len(L)) if L[i].startswith("(Begin operation:")), len(L))
+    return i0 + 1, i1
+
+
 if not a.no_fault:
-    TRUE_TOOLS[2].update(break_at_line=18500, break_loss=1.8)       # 半球螺旋精修中途
+    l0, l1 = op_lines(a.nc, "T2_07")
+    TRUE_TOOLS[2].update(break_at_line=(l0 + l1) // 2, break_loss=1.8)     # 半球螺旋精修中途
 
 
 def make_twin():
@@ -58,11 +79,11 @@ def make_twin():
 
 
 def case01_design(xs, ys):
-    """case01 設計高度（設計座標）：80 × 80 底座 z 10 + R25 半球；底座外是外框留的 0.15 肉厚"""
+    """case01 設計高度（設計座標）：底座 + 半球（case_geom）；底座外是外框留的 0.15 肉厚"""
     X, Y = np.meshgrid(xs, ys)
-    r2 = (X - 40) ** 2 + (Y - 40) ** 2
-    z = np.where(r2 < 625, 10 + np.sqrt(np.clip(625 - r2, 0, None)), 10.0)
-    inside = (X >= 0) & (X <= 80) & (Y >= 0) & (Y <= 80)
+    r2 = (X - G.cx) ** 2 + (Y - G.cy) ** 2
+    z = np.where(r2 < G.R ** 2, G.base + np.sqrt(np.clip(G.R ** 2 - r2, 0, None)), G.base)
+    inside = (X >= 0) & (X <= G.size) & (Y >= 0) & (Y <= G.size)
     return np.where(inside, z, 0.15), X, Y, r2
 
 
@@ -71,9 +92,9 @@ def compare(tw):
     hm = tw.hm
     D, X, Y, r2 = case01_design(hm.xs, hm.ys)
     E = hm.H - D
-    inner = (X > 1.5) & (X < 78.5) & (Y > 1.5) & (Y < 78.5)
-    base = inner & (r2 > 28 ** 2)
-    dome = inner & (r2 < 23 ** 2)
+    inner = (X > 1.5) & (X < G.size - 1.5) & (Y > 1.5) & (Y < G.size - 1.5)
+    base = inner & (r2 > (G.R + 3) ** 2)
+    dome = inner & (r2 < (G.R - 2) ** 2)
     f = lambda m: dict(median=round(float(np.median(E[m])), 3), min=round(float(E[m].min()), 3), max=round(float(E[m].max()), 3))
     return dict(base_plane=f(base), dome=f(dome), overcut_cells=int((E[inner] < -0.1).sum()), cells=int(inner.sum()))
 
@@ -81,8 +102,9 @@ def compare(tw):
 nc_src = os.path.join(a.out, "case01_src.nc")
 lines, _ = sanitize_comments(open(a.nc, encoding="utf-8").read().split("\n"))
 open(nc_src, "w", encoding="utf-8").write("\n".join(lines))
-REPORT = dict(truth=dict(origin=TRUE_ORIGIN, yaw=TRUE_YAW, stickout={k: v["stickout"] for k, v in TRUE_TOOLS.items()},
-                         fault=None if a.no_fault else "T2 breaks 1.8 mm at line 18500"))
+REPORT = dict(tag=a.tag, model=G.as_dict(), stock=G.stock,
+              truth=dict(origin=TRUE_ORIGIN, yaw=TRUE_YAW, stickout={k: v["stickout"] for k, v in TRUE_TOOLS.items()},
+                         fault=None if a.no_fault else f"T2 breaks 1.8 mm at line {TRUE_TOOLS[2]['break_at_line']}"))
 
 if a.naive:
     tw = make_twin()

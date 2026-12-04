@@ -97,7 +97,7 @@ def add_dome_spiral_op(job, tc, base=None, face=None, sphere=None, name="DomeSpi
     op.Source = "Text"
     op.Gcode = lines
     try:
-        op.Comment = (f"dome spiral R{sphere.R:g} c({sphere.cx:g},{sphere.cy:g},{sphere.cz:g}) zf {sphere.z_floor:g} "
+        op.Comment = (f"dome spiral R{sphere.R:g} c[{sphere.cx:g},{sphere.cy:g},{sphere.cz:g}] zf {sphere.z_floor:g} "
                       f"r{r:g} scallop {kw.get('scallop', 0.003)} step {info['stepover_3d']} "
                       f"revs {info['revs']} est {info['est_min']} min")
     except Exception:
