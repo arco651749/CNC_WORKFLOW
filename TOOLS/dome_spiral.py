@@ -144,10 +144,11 @@ def dome_spiral(sp, tool_r, scallop=0.003, *, theta_start_deg=90.0, theta_end_de
     d = sum(a * b for a, b in zip(t0, n0))
     t0 = _unit(tuple(a - d * b for a, b in zip(t0, n0)))        # 投影到切平面
 
-    out.append(f"(dome spiral R{sp.R:g} @ ({sp.cx:g},{sp.cy:g},{sp.cz:g}) z_floor {sp.z_floor:g}, ball r{tool_r:g}, "
+    # 註解內不可再有括號：grblHAL 遇到巢狀／不成對括號回 error:93，之後每一行都拒收（twin/grblhal_runner 實測）
+    out.append(f"(dome spiral R{sp.R:g} @ [{sp.cx:g},{sp.cy:g},{sp.cz:g}] z_floor {sp.z_floor:g}, ball r{tool_r:g}, "
                f"theta {math.degrees(th0):.2f}->{math.degrees(th1):.3f} deg, 3D stepover {s:.4f}, scallop {scallop})")
     if apex_slowdown:
-        out.append(f"(apex feed: F*clamp(sin(beta)/sin({beta_ref_deg:g}), {min_feed_ratio:g}, 1), step {feed_step:g}; "
+        out.append(f"(apex feed: F*clamp[sin[beta]/sin[{beta_ref_deg:g}], {min_feed_ratio:g}, 1], step {feed_step:g}; "
                    f"lead R{L:g}; F units {feed_units})")
 
     # ---- 進刀：切向 1/4 圓弧（α: lead_angle → 0）

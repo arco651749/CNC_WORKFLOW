@@ -252,4 +252,14 @@ check("fit_arcs 螺旋圓擬合成 G2/G3、解析後半徑誤差 < 0.002、終�
       sa["arcs"] >= 3 and len(L1) < 20 and rdev < 0.002 and abs(zend - 18.0) < 1e-3,
       f"{len(L0)} -> {len(L1)} lines, {sa['arcs']} arcs, radial dev {rdev:.5f}")
 
+# 13. 註解括號（grblHAL 註解內有巢狀括號會回 error:93，之後每一行都拒收）
+from gcode_postprocess import sanitize_comments
+sc_in = ["(dome spiral @ (40,40,10) R25)", "G1 X1 (a) Y2", "(unclosed", "stray) G0 Z5", "G1 X2",
+         "(dome spiral R25 c40,40,10) zf 10 est 13.96 min)"]                  # FreeCAD 後處理吃掉內層 ( 的樣子
+sc_out, sc_n = sanitize_comments(sc_in)
+check("sanitize_comments 巢狀→方括號、補齊不成對括號、一般行不動",
+      sc_out == ["(dome spiral @ [40,40,10] R25)", "G1 X1 (a) Y2", "(unclosed)", "stray G0 Z5", "G1 X2",
+                "(dome spiral R25 c40,40,10] zf 10 est 13.96 min)"] and sc_n == 4,
+      f"{sc_out} n={sc_n}")
+
 print("SELFTEST:", "OK" if not fails else f"NG {fails}")

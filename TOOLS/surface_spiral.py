@@ -370,10 +370,10 @@ def surface_spiral(field, center, scallop=0.005, *, z_floor=None, boundary=None,
     p_lead0 = safe_arc([p_lead0])[0]
     lead_in = safe_arc(_arc_points(p0, n0, tuple(-x for x in t0), L_lead, a_lead, 0.0, chord))
     safe_z = safe_z if safe_z is not None else float(np.nanmax(Zt)) + 6.0
-    out.append(f"(surface spiral c({cx:.3f},{cy:.3f}) ball r{r:g} scallop {scallop} -> 3D stepover {s:.4f}, "
+    out.append(f"(surface spiral c[{cx:.3f},{cy:.3f}] ball r{r:g} scallop {scallop} -> 3D stepover {s:.4f}, "
                f"{n_loops} loops, z_floor {z_floor}, rays {n_rays})")
     if apex_slowdown:
-        out.append(f"(apex feed: F*clamp(sin(beta)/sin({beta_ref_deg:g}), {min_feed_ratio:g}, 1); lead R{L_lead:g}; "
+        out.append(f"(apex feed: F*clamp[sin[beta]/sin[{beta_ref_deg:g}], {min_feed_ratio:g}, 1]; lead R{L_lead:g}; "
                    f"F units {feed_units}; final rev {final_rev})")
     g("G0", z_only=safe_z)
     g("G0", (p_lead0[0], p_lead0[1], safe_z))

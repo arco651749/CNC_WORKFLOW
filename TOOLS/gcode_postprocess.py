@@ -7,6 +7,8 @@ gcode_postprocess.py — Stage 5 G-code 後處理最佳化（numpy，不需 Free
   3. 圓弧擬合（G2/G3，XY 圓弧 + Z 線性 = 螺旋圓弧）：連續 G1 點都在容差 arc_tol 內才換成圓弧，
      G-code 行數大幅減少、控制器前瞻比較順（精確等高線每層同一個 Z，效果最好）
   4. 共線微段壓縮（3D 偏差 ≤ col_tol，同進給）
+  5. 註解清理：註解內的括號改成方括號、不成對的括號補齊。grblHAL 遇到巢狀／不成對括號回 error:93，
+     而且之後每一行都拒收（twin/grblhal_runner 實測：case01 v6 的 T2 整道 575 行被拒）
 
     python gcode_postprocess.py in.nc out.nc --stock -1 -1 0 81 81 36 --tool 1 flat 3 --tool 2 ball 3
 
@@ -259,10 +261,52 @@ def fit_arcs(lines, arc_tol=0.002, min_seg=4, max_sweep_deg=270.0, r_min=0.05, r
     return out, stats
 
 
+def sanitize_comments(lines):
+    """每行的 (...) 註解：內部括號 → 方括號；不成對的 ( 或 ) 修成成對；整行註解只留頭尾一對括號。回傳 (lines, n_fixed)"""
+    out, n = [], 0
+    for s in lines:
+        if "(" not in s and ")" not in s:
+            out.append(s); continue
+        st = s.strip()
+        if st.startswith("("):
+            # 整行註解：保留頭尾一對括號，中間的括號全部改方括號。
+            # FreeCAD 後處理會吃掉內層 "("，留下「(… c40,40,10) zf 10 …)」：第一個 ) 就結束註解，後面變成 G-code（error:2）
+            body = st[1:-1] if st.endswith(")") else st[1:]
+            t = "(" + body.replace("(", "[").replace(")", "]") + ")"
+            n += t != st
+            out.append(t); continue
+        res, depth, buf, changed = [], 0, [], False
+        for ch in s:
+            if ch == "(":
+                if depth == 0:
+                    res.append("(")
+                else:
+                    res.append("["); changed = True
+                depth += 1
+            elif ch == ")":
+                if depth == 0:
+                    changed = True                          # 多出來的右括號：丟掉
+                    continue
+                depth -= 1
+                res.append(")" if depth == 0 else "]")
+                if depth > 0:
+                    changed = True
+            else:
+                res.append(ch)
+        if depth > 0:                                       # 少了右括號：補上（巢狀的補 ]）
+            res.extend(["]"] * (depth - 1) + [")"]); changed = True
+        t = "".join(res)
+        n += changed
+        out.append(t)
+    return out, n
+
+
 def optimize(src, dst, tools, stock, clearance=1.0, col_tol=0.002, arcs=True, arc_tol=0.002):
     lines = open(src, encoding="utf-8").read().split("\n")
     moves, _ = parse_nc(src)
     out, r1 = lower_retracts(lines, moves, tools, stock, clearance)
+    out, n_cm = sanitize_comments(out)
+    r1["comments_fixed"] = n_cm
     r3 = {}
     if arcs:
         out, r3 = fit_arcs(out, arc_tol)
