@@ -125,20 +125,22 @@ print("1 tool setting:", {n: (r["stickout"], r["diameter"], r["tries"]) for n, r
 # 2. 探棒量工件高度：名目毛坯頂面，在毛坯 −X−Y 那一側取三點（刀子會在探針右後方 43.5 / 53 mm，不能壓在毛坯上方太低）
 ox, oy, oz = NOMINAL_ORIGIN
 pts = [(ox + 10, oy + 10), (ox + 30, oy + 8), (ox + 8, oy + 30)]
-zs = [ses.probe_z(x, y, z_above=oz + STOCK_SIZE[2] + 15 + 6) for x, y in pts]      # 從名目頂面上 15 mm（再多 6：墊板未知）往下探
+pr = ses.probe_points(pts, z_top_guess=oz + STOCK_SIZE[2] + 6)          # 連續探測（一支 G-code）；預估頂面再高 6（墊板未知）
+zs = [p["z"] for p in pr["points"]]
 top = float(np.mean(zs))
-print("2 probe top z:", zs, "-> flatness", round(max(zs) - min(zs), 4))
+print("2 probe top z:", zs, "-> flatness", round(max(zs) - min(zs), 4), f"({pr['duration_s']} s machine time)")
 # 3. 全景（名目毛坯 ±10 mm）
 x0, y0 = ox + STOCK_MIN[0] - 10, oy + STOCK_MIN[1] - 10
-pano = ses.panorama(x0, y0, x0 + STOCK_SIZE[0] + 20, y0 + STOCK_SIZE[1] + 20, z_focus=top)
+pano = ses.panorama_fly(x0, y0, x0 + STOCK_SIZE[0] + 20, y0 + STOCK_SIZE[1] + 20, z_focus=top)    # 飛拍 60 mm/s
 st = pano["stock"]
 print("3 panorama:", pano["images"], "images; stock", st["centre"], st["size"], "yaw", st["yaw"], "; fixtures", len(pano["fixtures"]),
-      "; defocus", pano["defocus_mm"], "mm")
+      "; defocus", pano["defocus_mm"], "mm;", pano["duration_s"], "s machine time, blur", pano["blur_um_max"], "um")
 (oxm, oym), yaw_m = ses.origin_from_rect(st, STOCK_MIN)
 origin_m = (oxm, oym, round(top - (STOCK_MIN[2] + STOCK_SIZE[2]), 4))
 # 4. 修 G-code
 nc_adj = ses.adjust_gcode(nc_src, os.path.join(a.out, "case01_setup.nc"), origin_m, {n: r["stickout"] for n, r in ts.items()}, yaw=yaw_m)
 meas = dict(origin=origin_m, yaw=yaw_m, stickout={n: r["stickout"] for n, r in ts.items()}, probe=zs, stock_rect=st,
+            probe_time_s=pr["duration_s"], panorama_time_s=pano["duration_s"], panorama_images=pano["images"], blur_um=pano["blur_um_max"],
             fixtures=pano["fixtures"], defocus_mm=pano["defocus_mm"], measure_wall_s=round(time.time() - T0, 1))
 err = dict(origin=[round(m - t, 4) for m, t in zip(origin_m, TRUE_ORIGIN)], yaw=round(yaw_m - TRUE_YAW, 4),
            stickout={n: round(meas["stickout"][n] - TRUE_TOOLS[n]["stickout"], 4) for n in TRUE_TOOLS})

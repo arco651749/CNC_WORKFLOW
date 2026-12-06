@@ -89,7 +89,8 @@ def _sanitize(lines, shift=None, tlo=None):
 
 
 def run_gcode(src, settings=None, report_dt=0.01, timeout_s=3600, sim=None, keep_files=False,
-              manual_tool_change_s=60.0, start_work=(0.0, 0.0, 0.0), start_machine=None, preamble=(), tlo=None):
+              manual_tool_change_s=60.0, start_work=(0.0, 0.0, 0.0), start_machine=None, preamble=(), tlo=None,
+              probe_map=None, probe_gate=1):
     """src：.nc 路徑或行的 list。回傳 dict（見檔頭）。
     兩種座標模式：
       工件模式（預設）：start_work = 程式開始時刀尖所在的工件座標。先送 G10 L20 P1 把目前位置設成 start_work，
@@ -97,7 +98,9 @@ def run_gcode(src, settings=None, report_dt=0.01, timeout_s=3600, sim=None, keep
       機械模式（給 start_machine）：程式開始時的機械座標（grblHAL 的 MPos）。G54（G10 L2 P1）、刀長（G43.1）由程式或
         preamble 決定，就像真機控制器裡存的值。輸出 machine = 機械座標，xyz = 機械座標 − G54 − 刀長（近似，只供對照）。
         模擬器從自己的原點出發，所以 G10 L2 / G53 的值會先減掉 start_machine。
-    tlo={刀號: 刀長補正}：程式沒有 G43.1 時，在每個 M6 後補上（理想對刀）。"""
+    tlo={刀號: 刀長補正}：程式沒有 G43.1 時，在每個 M6 後補上（理想對刀）。
+    probe_map=(x0, y0, dx, dy, Zc)：探棒接觸高度圖（機械座標 mm；Zc[j, i] = 在 (x0 + i·dx, y0 + j·dy) 碰到時的機械 Z），
+      需打過補丁的模擬器；probe_gate = 探棒放下的 Aux 輸出埠（M64 P1），只有放下時才會觸發。結果在 probes。"""
     sim = sim or SIM
     if not os.path.exists(sim):
         raise FileNotFoundError(f"grblHAL simulator not found: {sim} (see twin/README.md)")
@@ -116,6 +119,16 @@ def run_gcode(src, settings=None, report_dt=0.01, timeout_s=3600, sim=None, keep
     with open(inp, "w", encoding="utf-8") as f:
         f.write("\n".join(head + prog) + "\n\x06")       # Ctrl-F：模擬器正常結束
     stp, blk, rsp = (os.path.join(wd, n) for n in ("step.out", "block.out", "resp.out"))
+    env = dict(os.environ)
+    if probe_map is not None:
+        x0, y0, dx, dy, Zc = probe_map
+        o = np.array(shift if shift is not None else (0.0, 0.0, 0.0), float)      # 模擬器座標 = 機械座標 − 開始位置
+        Zc = np.asarray(Zc, float)
+        with open(os.path.join(wd, "probe_map.txt"), "w") as f:
+            f.write(f"{x0 - o[0]:.4f} {y0 - o[1]:.4f} {dx:.4f} {dy:.4f} {Zc.shape[1]} {Zc.shape[0]}\n")
+            np.savetxt(f, Zc - o[2], fmt="%.4f")
+        env["GRBLSIM_PROBE_MAP"] = os.path.join(wd, "probe_map.txt")
+        env["GRBLSIM_PROBE_GATE"] = str(probe_gate)
     # 看門狗：模擬器偶爾（CPU 很忙時）會卡住不結束（執行緒競態），依估算時間設逾時、自動重試
     est_s = _estimate_s(src if isinstance(src, str) else None, lines)
     tmo = min(timeout_s, max(60.0, est_s / 2.0 + 60.0))
@@ -125,7 +138,7 @@ def run_gcode(src, settings=None, report_dt=0.01, timeout_s=3600, sim=None, keep
         with open(inp, "rb") as fin:
             try:
                 p = subprocess.run([sim, "-t", "0", "-r", str(report_dt), "-n", "-s", stp, "-b", blk, "-g", rsp],
-                                   stdin=fin, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=wd, timeout=tmo)
+                                   stdin=fin, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=wd, timeout=tmo, env=env)
                 break
             except subprocess.TimeoutExpired:
                 if attempts >= 3:
@@ -149,9 +162,16 @@ def run_gcode(src, settings=None, report_dt=0.01, timeout_s=3600, sim=None, keep
             else:
                 errors.append((None, head[k] if k < len(head) else "?", r))
     # 取樣軌跡（step file：時間, X, Y, Z, A 步數）
-    T, P = [], []
+    T, P, DOUT = [], [], []
     spm = np.array([settings.get("$100", 200), settings.get("$101", 200), settings.get("$102", 200)], float)
     for l in open(stp, encoding="utf-8", errors="replace"):
+        if l.startswith("# dout"):                       # 數位輸出變化（M62–M65，需打過飛拍補丁的模擬器）
+            a = l[6:].replace(",", " ").split()
+            try:
+                DOUT.append((int(a[0]), int(a[1]), float(a[2]), [float(a[3]), float(a[4]), float(a[5])]))
+            except (ValueError, IndexError):
+                pass
+            continue
         if not l.strip() or l.startswith("#"):
             continue
         a = l.replace(",", " ").split()
@@ -187,7 +207,23 @@ def run_gcode(src, settings=None, report_dt=0.01, timeout_s=3600, sim=None, keep
         g54, h = _offsets(list(preamble) + lines)
         XYZ = machine - np.array(g54) - np.array([0.0, 0.0, h])
         map_start = tuple(np.array(shift) - np.array(g54) - np.array([0.0, 0.0, h]))
-    res = dict(errors=errors, alarms=alarms, responses=len(oks), sent=len(head) + len(prog), attempts=attempts,
+    # 飛拍觸發：每個輸出上升沿 = 一次觸發（時間、機械座標或工件座標、脈寬）
+    triggers = []
+    for k, (port, on, tt, st) in enumerate(DOUT):
+        if not on:
+            continue
+        pos = np.array(st) / spm + (np.array(shift, float) if shift is not None else np.array(start_work, float))
+        off = next((d[2] for d in DOUT[k + 1:] if d[0] == port and not d[1]), None)
+        triggers.append(dict(port=port, t=round(float(tt - t0), 6), pos=[round(float(v), 4) for v in pos],
+                             pulse_ms=round((off - tt) * 1000, 3) if off is not None else None))
+    # 探測結果 [PRB:x,y,z:ok]（模擬器座標）→ 機械座標
+    probes = []
+    for l in resp_all:
+        mm = re.match(r"\[PRB:([-\d.]+),([-\d.]+),([-\d.]+)(?:,[-\d.]+)*:(\d)\]", l.strip())
+        if mm:
+            pos = np.array([float(mm.group(i)) for i in (1, 2, 3)]) + (np.array(shift, float) if shift is not None else 0.0)
+            probes.append(dict(pos=[round(float(v), 4) for v in pos], ok=mm.group(4) == "1"))
+    res = dict(errors=errors, alarms=alarms, triggers=triggers, probes=probes, responses=len(oks), sent=len(head) + len(prog), attempts=attempts,
                comment_issues=comment_issues(lines),
                returncode=p.returncode, t=T, xyz=XYZ, machine=machine,
                duration_s=max(0.0, float(T[-1]) - dwell) if len(T) else 0.0,

@@ -182,7 +182,25 @@ class SetupSession:
         self._plan([{"op": "move", "Z": SAFE_Z}, {"op": "probe", "state": "up"}], "probe: up, retract")
         return round(hit["ball_centre"][2] - MAN["probe_ball"]["radius"], 4)
 
-    # ------------------------------------------------------------------ 3. 全景
+    def probe_points(self, points, z_top_guess, **kw):
+        """連續探測（probe_grid.py）：一支 G-code 探完所有點，grblHAL 模擬器 + 碰撞檢查。回傳 run_probe 的 dict"""
+        from probe_grid import run_probe
+        r = run_probe(self.tw, points, z_top_guess, **kw)
+        self.log.append(dict(what=f"probe {len(points)} points (continuous)", ok=r["ok"], time_s=r["duration_s"]))
+        if not r["ok"]:
+            raise RuntimeError(f"probe_points failed: {r['path']['crashes'][:1] or r['path']['out_of_travel'][:1] or r['controller']}")
+        return r
+
+    def panorama_fly(self, x0, y0, x1, y1, z_focus, name="panorama", **kw):
+        """飛拍全景（fly_capture.py）：不停車，M62/M63 觸發，預設 60 mm/s。回傳與 panorama 相容的 dict"""
+        from fly_capture import run_fly
+        r = run_fly(self.tw, (x0, y0, x1, y1), z_focus, self.out, name=name, **kw)
+        self.log.append(dict(what=f"panorama fly ({r['images']} shots, {r['speed']:.0f} mm/s)", ok=r["ok"], time_s=r["duration_s"]))
+        if not r["ok"]:
+            raise RuntimeError(f"panorama_fly failed: {r['path']['crashes'][:1] or r['path']['out_of_travel'][:1] or r['controller']}")
+        return r
+
+    # ------------------------------------------------------------------ 3. 全景（停車拍，舊）
     def panorama(self, x0, y0, x1, y1, z_focus, mm_per_px=0.05, overlap=0.1, name="panorama"):
         """俯視相機蛇行掃描 [x0, x1] × [y0, y1]（工作台座標），依機台座標拼接，找毛坯矩形與夾具。"""
         sx, sy = FIELD_H * (1 - overlap), FIELD_W * (1 - overlap)

@@ -20,6 +20,9 @@ G-code ──► sanitize_comments（error:93 防呆）──► grblHAL 模擬�
 | `cnc_twin.py` | `CNCTwin`：機台 + 刀具 + 毛坯 + 夾具，`run_gcode()` 試機，`render()` 截圖 |
 | `setup_session.py` | `SetupSession`：上機前量測與加工中檢查（稜鏡校刀、探棒量高、相機全景、修 G-code、刀具檢查） |
 | `demo_case01.py` | case01 整支程式試機（`--setup vise|clamps`，完美對位） |
+| `fly_capture.py` | 相機飛拍：產生蛇行掃描 + `M62/M63` 觸發的 G-code（可單獨給真機用）；twin 上在實際觸發位置拍照、拼接、找邊 |
+| `probe_grid.py` | 探棒連續探測：一支 G-code 探完所有點（`G38.2` 快探 + 慢探）；twin 上由模擬器回報 `[PRB]` |
+| `machine_path.py` | 量測程式共用：相機／探棒 ↔ 機台軸換算（只用 manifest）、twin 表面高度、沿 grblHAL 軌跡檢查碰撞 |
 | `demo_setup_case01.py` | 完整上機流程演練：毛坯位置、歪斜、墊板、刀長都未知，agent 自己量（含斷刀故障注入）；預設縮小版 case01（`--tag v7s`） |
 | `fc_twin.py` / `fc_render.py` | FreeCAD 版：同一個 grblHAL 軌跡在 v14 FreeCAD 實體上檢查干涉；FreeCAD GUI 出圖（xvfb） |
 
@@ -78,6 +81,16 @@ grblHAL 模擬器（https://github.com/grblHAL/Simulator，已測 commit c788429
 git clone --recursive https://github.com/grblHAL/Simulator.git grblhal-sim && cd grblhal-sim && mkdir -p build && cd build && cmake .. -DCMAKE_BUILD_TYPE=Release && make -j4
 ```
 
+量測補丁（`patches/grblhal_sim_measure.patch`，改 `src/driver.c`、`src/grbl_interface.c`）：
+- **4 個數位輸出**（Aux 0–3，`M62`–`M65 P0..3`）：每次變化寫進 step 檔（`# dout 埠 0|1 時間 X, Y, Z 步數`）→ 飛拍觸發、探棒放下。
+- **探棒接觸**：環境變數 `GRBLSIM_PROBE_MAP` = 接觸高度圖（機械座標），Z 低於該點高度時 probe 腳位 ON；`GRBLSIM_PROBE_GATE`（預設 1）=
+  只有 Aux 1 ON（探棒放下）時才會觸發。`G38.2` 因此和真機一樣停在接觸點並回報 `[PRB:...]`。
+- 不打補丁也能跑加工模擬，只是 `M62`/`M64` 會被拒收、探測會失敗。
+
+```bash
+cd grblhal-sim && git apply /path/to/CNC_WORKFLOW/twin/patches/grblhal_sim_measure.patch && cd build && make -j4
+```
+
 機台模型（CNC-DESIGN repo，v14）：匯出網格並建 MJCF（**網格含廠商模型，僅限內部使用，不要提交或公開**）：
 
 ```bash
@@ -134,8 +147,8 @@ twin 保管「真相」（毛坯實際位置、歪斜、刀具實際伸出長、
 | 步驟 | 方法 | 輸出 |
 | :--- | :--- | :--- |
 | 1. 校刀 | 開稜鏡蓋，刀尖移到稜鏡前，相機拍刀子側面；看不到刀尖就搜尋 | 伸出長（= `G43.1 Z`）、直徑、靜態偏心 |
-| 2. 量工件高度 | 探棒 G38.2 往下探毛坯頂面（多點 → 平面度） | 頂面 z → G54 Z |
-| 3. 拍全景 | 俯視相機蛇行掃描、依機台座標拼接、顏色分類、最小外接矩形 | 毛坯中心、尺寸、歪斜角；夾具位置 |
+| 2. 量工件高度 | `probe_points`：一支 G-code 連續探多點（G38.2 快探 + 慢探，`probe_grid.py`） | 頂面 z（平面度）→ G54 Z |
+| 3. 拍全景 | `panorama_fly`：飛拍 60 mm/s（M62/M63 觸發，`fly_capture.py`），依觸發位置拼接、顏色分類、最小外接矩形 | 毛坯中心、尺寸、歪斜角；夾具位置 |
 | 4. 修 G-code | 開頭 `G10 L2 P1`（G54）、每個 M6 後 `G43.1 Z`、歪斜時旋轉 XY 與 I/J | 上機用 `.nc` |
 | 5. 加工 | grblHAL 模擬器 + 機台（`run_gcode(setup="program")`：控制器狀態全由 G-code 決定） | 碰撞、工時、切削結果 |
 | 6. 刀具檢查 | 回稜鏡再拍一次，和校刀值比較 | `ok` / `broken_or_chipped` / `pulled_out` / `diameter_changed` |
@@ -163,6 +176,55 @@ chk = ses.tool_check(2)
 - **校刀位置刀尖離稜鏡座底板約 2 mm**。刀比猜的長超過約 2 mm 就會撞到稜鏡座，所以第一次先讓刀尖偏高 5 mm 再找。
 - 探棒伸出時球心只比刀尖低約 3.5 mm（伸出 40 的刀）；刀子在探針右後方 (43.5, 53) mm，探測點要選在刀子不會壓到工件的位置。
 - MuJoCo 對網格用凸包：稜鏡座（凹形）的凸包在校刀位置高出約 3 mm，twin 改用 CAD 尺寸的方塊（`MIRROR_BRACKET_BOXES`）。
+
+## 飛拍（相機不停車拍照）
+
+單張視野只有 16.8 × 14 mm，停下來拍（移動 → 停穩 → 拍）一張就要 1～2 秒。改成掃描時不停車（**上限 60 mm/s**，實測再快人眼可見模糊），在拍照點用 grblHAL 的
+**同步輸出** `M62 P0`（下一段移動開始時輸出 ON）／`M63 P0`（OFF）送一個脈衝觸發相機。同一支 G-code 真機也能跑（需要接一個 Aux 輸出到相機觸發）。
+
+```
+G1 X20.120 F3000      (移動到拍照點)
+M62 P0                (下一段開始 → 觸發 ON)
+G1 X20.170            (0.05 mm = 脈衝寬度)
+M63 P0                (觸發 OFF)
+G1 X35.240            (下一個拍照點 ...)
+```
+
+共線的短段不會讓 planner 減速。`grblhal_runner.run_gcode()` 回傳 `triggers`：`[{port, t, pos(機械或工件座標), pulse_ms}]`。
+
+```bash
+python3 twin/fly_capture.py --region=-51,-51,51,51 --focus 137 --speed 60 -o pano.nc
+```
+
+```bash
+python3 twin/probe_grid.py --points="-30,-30 -10,-32 -32,-10" --top 137 -o probe.nc
+```
+
+兩支都輸出 G53（機械座標）的 G-code，不動使用者的 G54。`SetupSession.panorama_fly()` / `probe_points()` 在 twin 上跑同樣的程式。
+
+縮小版 case01（毛坯 82 × 82 × 25，102 × 102 mm 範圍）：
+
+| | 飛拍 60 mm/s | 停車拍（舊） |
+| :--- | :--- | :--- |
+| 張數 | 56 | 56 |
+| 機台時間 | 16.9 s（grblHAL，含加減速、換排） | 移動 11.2 s + 每張停穩／曝光 |
+| 原點誤差 | −0.025 / −0.019 mm | −0.019 / −0.019 mm |
+| 動態模糊（曝光 0.1 ms） | 6 µm（0.88 像素） | 0 |
+
+探棒連續探 3 點：13 s（含放下／收回各 0.6 s），讀值 137.0000（真值 137；模擬的接觸沒有探頭重複性誤差）。
+
+模擬器實測（一排 95 mm、7 張，v14 設定 200 步/mm）：
+
+| 速度 | 觸發位置誤差 | 脈寬 | 一排時間 |
+| :--- | :--- | :--- | :--- |
+| 25 mm/s | 0–5 µm | 2 ms | 4.5 s |
+| 50 mm/s | 5 µm（1 步） | 1 ms | 2.3 s |
+| 100 mm/s | 5–10 µm | 0.5 ms | 1.3 s |
+
+真機要注意：
+- **動態模糊**：曝光期間相機在動。50 mm/s 下要模糊 < 1 像素（6.85 µm）曝光要 ≤ 0.14 ms → 同軸光要用頻閃（strobe），不能靠快門。
+- 相機要有硬體觸發輸入（確認 daA2448 的 I/O 與觸發延遲），觸發延遲 × 速度 = 固定位置偏移，可校正。
+- grblHAL 的同步輸出在主迴圈以 immediate task 執行，有微秒級延遲；模擬器裡量到 0–2 步。
 
 ## grblHAL 模擬器注意事項
 

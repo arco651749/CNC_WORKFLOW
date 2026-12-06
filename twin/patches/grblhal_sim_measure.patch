@@ -1,0 +1,167 @@
+--- a/src/driver.c
++++ b/src/driver.c
+@@ -32,6 +32,65 @@
+ #include "platform.h"
+ 
+ #include "grbl/hal.h"
++#include "grbl/ioports.h"
++#include <stdio.h>
++
++// ---- Fly-capture support: simulated auxiliary digital outputs (M62/M63/M64/M65 P0..P3) ----
++// Every output edge is logged to the step output file (-s) as
++//   # dout <port> <0|1> <sim_time_s> <x_steps>, <y_steps>, <z_steps>
++// so a host can turn synchronized M62/M63 pulses into exact camera trigger poses.
++#define SIM_N_AUX_OUT 4
++static io_ports_data_t sim_aux_ports;
++uint32_t sim_aux_state = 0;              // also read by the probe surface model (grbl_interface.c)
++static const char *sim_aux_descr[SIM_N_AUX_OUT];
++
++static void sim_aux_set_description (io_port_direction_t dir, uint8_t port, const char *s)
++{
++    if(dir == Port_Output && port < SIM_N_AUX_OUT)
++        sim_aux_descr[port] = s;
++}
++
++static float sim_aux_get_value (xbar_t *pin)
++{
++    return (float)((sim_aux_state >> pin->pin) & 1);
++}
++
++static xbar_t *sim_aux_get_pin_info (io_port_direction_t dir, uint8_t port)
++{
++    static xbar_t pin;
++
++    if(dir != Port_Output || port >= SIM_N_AUX_OUT)
++        return NULL;
++
++    memset(&pin, 0, sizeof(xbar_t));
++    pin.id = port;
++    pin.pin = port;
++    pin.function = (pin_function_t)(Output_Aux0 + port);
++    pin.group = PinGroup_AuxOutput;
++    pin.cap.output = On;
++    pin.cap.claimable = On;
++    pin.mode.output = On;
++    pin.description = sim_aux_descr[port];
++    pin.get_value = sim_aux_get_value;
++
++    return &pin;
++}
++
++static void sim_digital_out (uint8_t port, bool on)
++{
++    if(port >= SIM_N_AUX_OUT)
++        return;
++    bool prev = (sim_aux_state >> port) & 1;
++    if(on)
++        sim_aux_state |= (1UL << port);
++    else
++        sim_aux_state &= ~(1UL << port);
++    if(prev != on && args.step_out_file) {
++        fprintf(args.step_out_file, "# dout %u %d %.7f %d, %d, %d\n", port, on ? 1 : 0, (double)sim.masterclock / (double)F_CPU,
++                 sys.position[X_AXIS], sys.position[Y_AXIS], sys.position[Z_AXIS]);
++        fflush(args.step_out_file);
++    }
++}
+ 
+ #ifndef SQUARING_ENABLED
+ #define SQUARING_ENABLED 0
+@@ -513,6 +572,15 @@
+     hal.set_value_atomic = valueSetAtomic;
+     hal.get_elapsed_ticks = millis;
+ 
++    static io_digital_t sim_aux = {
++        .ports = &sim_aux_ports,
++        .digital_out = sim_digital_out,
++        .set_pin_description = sim_aux_set_description,
++        .get_pin_info = sim_aux_get_pin_info
++    };
++    sim_aux_ports.out.n_ports = SIM_N_AUX_OUT;
++    ioports_add_digital(&sim_aux);
++
+     hal.coolant_cap.flood = On;
+     hal.coolant_cap.mist = On;
+     // hal.driver_cap.software_debounce = On;
+--- a/src/grbl_interface.c
++++ b/src/grbl_interface.c
+@@ -23,6 +23,9 @@
+ */
+ 
+ #include <stdio.h>
++#include <stdlib.h>
++#include <math.h>
++#include <stdint.h>
+ 
+ #include "mcu.h"
+ #include "driver.h"
+@@ -39,6 +42,55 @@
+ static void print_steps(bool force);
+ static void printBlock(void);
+ 
++// ---- Probe surface model ----
++// GRBLSIM_PROBE_MAP=<file>: a grid of contact heights in simulator machine coordinates (mm):
++//   line 1: x0 y0 dx dy nx ny
++//   then nx*ny values, row-major (row = y index): the machine Z at which the probe touches at (x, y)
++// The probe pin is driven high while Z <= contact Z (nearest grid cell); outside the grid there is no contact.
++// GRBLSIM_PROBE_GATE=<aux port> (default 1): contact only while that aux output is on (probe deployed); -1 = always.
++extern uint32_t sim_aux_state;
++static float *probe_map = NULL;
++static double pm_x0, pm_y0, pm_dx, pm_dy;
++static int pm_nx = 0, pm_ny = 0, pm_gate = 1;
++static int32_t pm_last[3] = {INT32_MIN, INT32_MIN, INT32_MIN};
++static uint32_t pm_last_aux = 0xFFFFFFFF;
++
++static void probe_map_load (void)
++{
++    const char *fn = getenv("GRBLSIM_PROBE_MAP"), *g = getenv("GRBLSIM_PROBE_GATE");
++    FILE *f;
++    if(g)
++        pm_gate = atoi(g);
++    if(!fn || !(f = fopen(fn, "r")))
++        return;
++    if(fscanf(f, "%lf %lf %lf %lf %d %d", &pm_x0, &pm_y0, &pm_dx, &pm_dy, &pm_nx, &pm_ny) == 6 && pm_nx > 0 && pm_ny > 0 &&
++        (probe_map = malloc(sizeof(float) * pm_nx * pm_ny))) {
++        for(int i = 0; i < pm_nx * pm_ny; i++)
++            if(fscanf(f, "%f", &probe_map[i]) != 1)
++                probe_map[i] = -1e9f;
++    }
++    fclose(f);
++}
++
++static void probe_map_update (void)
++{
++    if(!probe_map)
++        return;
++    if(sys.position[X_AXIS] == pm_last[0] && sys.position[Y_AXIS] == pm_last[1] && sys.position[Z_AXIS] == pm_last[2] && sim_aux_state == pm_last_aux)
++        return;
++    pm_last[0] = sys.position[X_AXIS]; pm_last[1] = sys.position[Y_AXIS]; pm_last[2] = sys.position[Z_AXIS]; pm_last_aux = sim_aux_state;
++    bool contact = false;
++    if(pm_gate < 0 || (sim_aux_state >> pm_gate) & 1) {
++        double x = sys.position[X_AXIS] / settings.axis[X_AXIS].steps_per_mm,
++               y = sys.position[Y_AXIS] / settings.axis[Y_AXIS].steps_per_mm,
++               z = sys.position[Z_AXIS] / settings.axis[Z_AXIS].steps_per_mm;
++        int i = (int)floor((x - pm_x0) / pm_dx + 0.5), j = (int)floor((y - pm_y0) / pm_dy + 0.5);
++        if(i >= 0 && i < pm_nx && j >= 0 && j < pm_ny)
++            contact = z <= probe_map[j * pm_nx + i];
++    }
++    mcu_gpio_in(&gpio[PROBE_PORT], contact ? PROBE_BIT : 0, PROBE_BIT);
++}
++
+ //True when the grbl thread has nothing left to do: no queued input, no planned
+ //or executing motion, no running delay (G4 dwell) and no response bytes still
+ //on their way out. The state check alone misses dwells, which run in STATE_IDLE.
+@@ -55,12 +107,14 @@
+ {
+     //setup local tacking vars
+     next_print_time = args.step_time;
++    probe_map_load();
+ }
+ 
+ void grbl_per_tick (void)
+ {
+     //maybe print the position every tick
+     print_steps(0);
++    probe_map_update();
+ 
+     //TODO:
+     //  set limit pins based on position,
