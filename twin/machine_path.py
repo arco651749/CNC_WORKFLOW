@@ -79,9 +79,9 @@ def surface_z(tw, X, Y):
     c, s = math.cos(math.radians(tw.yaw)), math.sin(math.radians(tw.yaw))
     dx, dy = X - ox, Y - oy
     U, W = c * dx + s * dy, -s * dx + c * dy                 # 毛坯（設計）座標
-    for f in tw.fixtures:
+    for f in tw.fixtures:                                    # 夾具：cnc_twin 只平移（不跟毛坯歪斜），再轉自己的 yaw
         fc, fs = math.cos(math.radians(f.get("yaw", 0.0))), math.sin(math.radians(f.get("yaw", 0.0)))
-        du, dw = U - f["centre"][0], W - f["centre"][1]
+        du, dw = dx - f["centre"][0], dy - f["centre"][1]
         a, b = fc * du + fs * dw, -fs * du + fc * dw
         inside = (np.abs(a) <= f["size"][0] / 2) & (np.abs(b) <= f["size"][1] / 2)
         Z = np.where(inside, np.maximum(Z, oz + f["base_z"] + f["size"][2]), Z)
