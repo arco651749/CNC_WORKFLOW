@@ -6,7 +6,8 @@ view_twin.py — 用 MuJoCo 互動視窗即時播放 v14 機台加工（可旋�
 - 機台、夾具、刀具與 demo_case01.py 相同（完美對位）。毛坯高度場邊播邊切，主軸頭照軌跡移動。
 - 軌跡直接取自 G-code（gcode_parser，G2/G3 已插補），依各段 F 與 G0 = 3000 mm/min 計時，
   所以可以立刻開始播放（grblHAL 的精確軌跡與碰撞檢查請用 demo_case01.py / fc_twin.py）。
-- 操作：滑鼠左鍵拖曳旋轉、右鍵平移、滾輪縮放；空白鍵 暫停/繼續；+/- 加速/減速；R 從頭重播；E 描邊（零件真實邊界，先跑 freecadcmd twin/fc_edges.py）開 / 關。
+- 操作：滑鼠左鍵拖曳旋轉、右鍵平移、滾輪縮放；空白鍵 暫停/繼續；+/- 加速/減速；R 從頭重播；E 描邊（零件真實邊界，先跑 freecadcmd twin/fc_edges.py）開 / 關；
+  J 暫停播放改成手動寸動（方向鍵 X/Y、PageUp/PageDown Z、[ ] 寸動量，或右邊 Control 滑桿），再按 J 回到播放。
   Windows 不需設定；Linux 需要有顯示器（不能用 MUJOCO_GL=egl）。
 """
 import argparse
@@ -53,9 +54,10 @@ tw.edges = True                                     # 描邊（CAD 真實邊界�
 tw._build()
 m, d = tw.sb.m, tw.sb.d
 hf_id = m.hfield("STOCK_hf").id
-from view_common import hide_stand, nice_lighting, toggle_edges   # noqa: E402
+from view_common import Jog, keep_vis_flags, hide_stand, nice_lighting, toggle_edges   # noqa: E402
 hide_stand(m, d)                                    # 只畫 CNC 本體
 nice_lighting(m)                                    # 陰影平滑（只影響檢視）
+jog = Jog(tw)                                       # J：暫停播放、手動寸動
 H0 = tw.hm.H.copy()
 
 # ---------------------------------------------------------------- 軌跡（工件座標 + 時間）
@@ -75,12 +77,14 @@ for mv in moves:
     t += dt
 T_END = t
 print(f"{len(seg)} 段，播放計時 {T_END / 60:.1f} min（機台時間），倍速 {a.speed:g}x → 約 {T_END / a.speed:.0f} s")
-print("操作：空白鍵 暫停/繼續、+/- 調速、R 重播、E 描邊；滑鼠拖曳旋轉、滾輪縮放")
+print("操作：空白鍵 暫停/繼續、+/- 調速、R 重播、E 描邊、J 手動寸動；滑鼠拖曳旋轉、滾輪縮放")
 
 state = dict(paused=False, speed=a.speed, reset=False)
 
 
 def on_key(key):
+    if jog.key(key):                                # J 切換寸動；寸動中方向鍵、[ ]、Home 給寸動
+        return
     if key == 32:                                   # space
         state["paused"] = not state["paused"]
     elif key in (61, 334):                          # '=' / keypad +
@@ -115,10 +119,25 @@ with mujoco.viewer.launch_passive(m, d, key_callback=on_key) as v:
     sim_t = 0.0
     last = time.time()
     last_op = None
+    jog_on = False
+    cur_pose = (seg[0][2], seg[0][4])
     with v.lock():
         set_pose(seg[0][2], seg[0][4])
     while v.is_running():
         now = time.time(); wall_dt = now - last; last = now
+        if jog.active:                              # 手動寸動：播放暫停
+            with v.lock():
+                texts = jog.update(tw._active or first_tool)
+            v.set_texts(texts)
+            jog_on = True
+            keep_vis_flags(v)
+            v.sync(); time.sleep(1 / 60)
+            continue
+        if jog_on:                                  # 離開寸動：回到播放位置
+            jog_on = False
+            v.set_texts([])
+            with v.lock():
+                set_pose(cur_pose[0], cur_pose[1])
         if state["reset"]:
             tw.hm.H[:] = H0; k = 0; sim_t = 0.0; state["reset"] = False
         if not state["paused"] and k < len(seg):
@@ -133,12 +152,13 @@ with mujoco.viewer.launch_passive(m, d, key_callback=on_key) as v:
                     u = (sim_t - t0) / max(t1 - t0, 1e-9)
                     p = p0 + (p1 - p0) * min(max(u, 0.0), 1.0)
                     tw.hm.carve(tuple(p0), tuple(p), tool_of(n))     # 目前段落切到現在位置
-                    set_pose(p, n)
+                    set_pose(p, n); cur_pose = (p, n)
                     if op != last_op:
                         print(f"[{sim_t / 60:5.1f} min] {op}  (T{n})"); last_op = op
                 tw._upload_stock()
             v.update_hfield(hf_id)
             if k >= len(seg):
                 print(f"完成：{T_END / 60:.1f} min（機台時間）。按 R 重播，或關閉視窗。")
+        keep_vis_flags(v)
         v.sync()
         time.sleep(1 / 60)

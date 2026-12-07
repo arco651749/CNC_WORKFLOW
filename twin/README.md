@@ -238,6 +238,9 @@ python3 twin/probe_grid.py --points="-30,-30 -10,-32 -32,-10" --top 137 -o probe
   `freecadcmd twin/fc_edges.py`（約 10 s，輸出 `out/edges/v14_edges.npz`，不進 git）。平滑邊（圓角交界、圓柱接縫）、
   小五金、機殼範圍外不畫。每條邊做成細三稜柱、每個 body 合成一個網格，所以跟著 X/Y/Z 動、會被零件擋住。
   兩個檢視預設開啟（`tw.edges = True`）；twin 自己加的毛坯、刀、夾具沒有描邊。相機取像不開。
+- **手動寸動（J 鍵）**：播放中按 J 暫停並從目前位置接手：←→ X、↑↓ Y、PageUp/PageDown Z（機械座標方向）、`[ ]` 寸動量
+  0.1 / 1 / 10 mm、Home 回 0；也可以拉右邊 Control 的 aX/aY/aZ 滑桿（m，aY 是工作台方向 = −MPos Y）。左上顯示 MPos 與刀尖工件座標，
+  碰撞列在左下。再按 J 回到播放。`view_jog.py` 是只有寸動的版本（`view_common.Jog`）。
 
 ## grblHAL 模擬器注意事項
 

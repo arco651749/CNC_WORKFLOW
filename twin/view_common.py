@@ -107,3 +107,87 @@ def toggle_edges(m, on=None):
         on = m.mat_rgba[mid][3] < 0.5
     m.mat_rgba[mid][3] = 1.0 if on else 0.0
     return on
+
+
+# ---------------------------------------------------------------- 手動寸動（J 切換）
+JOG_HELP = "J = jog on/off   arrows X/Y   PgUp/PgDn Z   [ ] step   Home = 0,0,0"
+
+
+class Jog:
+    """手動寸動：鍵盤（機械座標 MPos 方向，同 grblHAL）或 viewer 右邊 Control 的 aX/aY/aZ/aP/aC 滑桿（m，aY = 工作台方向 = −MPos Y）。
+    播放程式裡：on_key 先交給 key()（J 切換、寸動中吃掉方向鍵），主迴圈 active 時改呼叫 update()（要在 v.lock() 裡）。
+    進入寸動時從目前姿勢接手，離開後由播放程式自己把姿勢設回播放位置。"""
+    KEYS = {263: ("X", -1), 262: ("X", +1), 265: ("Y", -1), 264: ("Y", +1),   # ↑ = MPos Y+ = 工作台 −Y
+            266: ("Z", +1), 267: ("Z", -1)}
+    STEPS = [0.1, 1.0, 10.0]
+
+    def __init__(self, tw, active=False):
+        self.tw, self.m, self.d, self.sb = tw, tw.sb.m, tw.sb.d, tw.sb
+        self.act = {n: self.m.actuator("a" + n).id for n in ("X", "Y", "Z", "P", "C")}
+        self.lo = {n: self.m.actuator_ctrlrange[i][0] * 1000 for n, i in self.act.items()}
+        self.hi = {n: self.m.actuator_ctrlrange[i][1] * 1000 for n, i in self.act.items()}
+        self.step, self.queue, self.active, self._enter = 1, [], False, False
+        if active:
+            self.toggle()
+
+    def toggle(self):
+        self.active = not self.active
+        self._enter = self.active
+        return self.active
+
+    def key(self, key):
+        """處理按鍵；回傳 True = 已處理（播放程式就不要再用這個鍵）"""
+        if key == 74:                               # J
+            self.toggle(); return True
+        if not self.active:
+            return False
+        if key in self.KEYS:
+            n, sgn = self.KEYS[key]
+            self.queue.append((n, sgn * self.STEPS[self.step]))
+        elif key == 91:                             # [
+            self.step = max(0, self.step - 1)
+        elif key == 93:                             # ]
+            self.step = min(len(self.STEPS) - 1, self.step + 1)
+        elif key == 268:                            # Home
+            self.queue.append(("home", 0))
+        else:
+            return False
+        return True
+
+    def update(self, tool):
+        """套用寸動 / 滑桿 → 機台姿勢；回傳 viewer.set_texts 用的文字串列（座標、碰撞）"""
+        d, act = self.d, self.act
+        if self._enter:                             # 從目前姿勢接手
+            for n, i in act.items():
+                d.ctrl[i] = self.sb.axes.get(n, 0.0) / 1000
+            self._enter = False
+        while self.queue:
+            n, s = self.queue.pop(0)
+            if n == "home":
+                for nn in ("X", "Y", "Z"):
+                    d.ctrl[act[nn]] = 0.0
+                continue
+            cur = d.ctrl[act[n]] * 1000 + s
+            d.ctrl[act[n]] = min(max(cur, self.lo[n]), self.hi[n]) / 1000
+        ax = {n: float(d.ctrl[i]) * 1000 for n, i in act.items()}
+        self.sb._set(ax)
+        mujoco.mj_forward(self.m, d)
+        tip = self.tw.table_to_stock(self.tw.tip_table(ax, tool))
+        hits = sorted({f"{self.sb._name(g1)} x {self.sb._name(g2)}  ({dist:.2f} mm)"
+                       for g1, g2, dist, _ in self.sb._contacts() if dist < 0})
+        txt = (f"JOG   MPos  X {ax['X']:8.3f}  Y {-ax['Y']:8.3f}  Z {ax['Z']:8.3f}   probe {ax['P']:.1f}  cover {ax['C']:.1f}\n"
+               f"Tip (work, T{tool})  X {tip[0]:8.3f}  Y {tip[1]:8.3f}  Z {tip[2]:8.3f}\n"
+               f"step {self.STEPS[self.step]:g} mm   " + JOG_HELP)
+        fs = mujoco.mjtFontScale.mjFONTSCALE_150
+        out = [(fs, mujoco.mjtGridPos.mjGRID_TOPLEFT, txt, "")]
+        if hits:
+            out.append((fs, mujoco.mjtGridPos.mjGRID_BOTTOMLEFT, "CONTACT:\n" + "\n".join(hits[:6]), ""))
+        return out
+
+
+def keep_vis_flags(v):
+    """MuJoCo viewer 內建快捷鍵跟我們的鍵撞到：J = 關節軸箭頭（尺寸依整台機器算，大得離譜）、C = 接觸點、E = 約束。
+    每幀把這幾個顯示旗標固定住，按鍵只做我們的功能。在主迴圈 v.sync() 前呼叫。"""
+    v.opt.flags[mujoco.mjtVisFlag.mjVIS_JOINT] = 0
+    v.opt.flags[mujoco.mjtVisFlag.mjVIS_CONTACTPOINT] = 0
+    v.opt.flags[mujoco.mjtVisFlag.mjVIS_CONSTRAINT] = 0

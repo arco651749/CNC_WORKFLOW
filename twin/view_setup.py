@@ -256,9 +256,10 @@ tw = make_twin()
 tw.edges = True                                     # 描邊（CAD 真實邊界，E 切換）
 tw._build()
 m, d, sb = tw.sb.m, tw.sb.d, tw.sb
-from view_common import hide_stand, nice_lighting, toggle_edges   # noqa: E402
+from view_common import Jog, keep_vis_flags, hide_stand, nice_lighting, toggle_edges   # noqa: E402
 hide_stand(m, d)                                    # 只畫 CNC 本體
 nice_lighting(m)                                    # 陰影平滑（只影響檢視）
+jog = Jog(tw)                                       # J：暫停播放、手動寸動
 P = np.array([p[:5] for p in rec["poses"]], float)
 tool = [p[5] for p in rec["poses"]]
 lab = [p[6] for p in rec["poses"]]
@@ -277,7 +278,7 @@ for i, img, s in rec["shots"]:
 results = rec["results"]
 if a.probe:
     print(f"探棒接觸 {sum(map(len, contacts.values()))} 次")
-print(f"{len(P)} 個姿勢，播放約 {T[-1] / a.speed:.0f} s；空白鍵 暫停、+/- 調速、R 重播、C 跟隨刀尖、E 描邊")
+print(f"{len(P)} 個姿勢，播放約 {T[-1] / a.speed:.0f} s；空白鍵 暫停、+/- 調速、R 重播、C 跟隨刀尖、E 描邊、J 手動寸動")
 
 state = dict(paused=False, speed=a.speed, reset=False, follow=False)
 CAM_ID = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_CAMERA, "cam")
@@ -308,6 +309,8 @@ def draw_footprints(scn):
 
 
 def on_key(key):
+    if jog.key(key):                                # J 切換寸動；寸動中方向鍵、[ ]、Home 給寸動
+        return
     if key == 32:
         state["paused"] = not state["paused"]
     elif key in (61, 334):
@@ -349,8 +352,24 @@ with mujoco.viewer.launch_passive(m, d, key_callback=on_key) as v:
         v.cam.distance = 0.35; v.cam.azimuth = 150; v.cam.elevation = -40
     t_play, i, last = 0.0, 0, time.time()
     shot_img, shot_until, n_shots = None, 0.0, 0
+    jog_on = False
     while v.is_running():
         now = time.time(); wdt = now - last; last = now
+        if jog.active:                              # 手動寸動：播放暫停
+            with v.lock():
+                texts = jog.update(tool[i] or tw._active or 1)
+            try:
+                v.set_texts(texts); v.clear_images()
+            except Exception:
+                pass
+            jog_on = True
+            keep_vis_flags(v)
+            v.sync(); time.sleep(1 / 60)
+            continue
+        if jog_on:                  # 離開寸動：回到播放位置
+            jog_on = False
+            with v.lock():
+                pose(i)
         if state["reset"]:
             t_play, i, n_shots, shot_img = 0.0, 0, 0, None; state["reset"] = False; footprints.clear(); touches.clear()
         if not state["paused"] and i < len(P) - 1:
@@ -398,5 +417,6 @@ with mujoco.viewer.launch_passive(m, d, key_callback=on_key) as v:
                 v.clear_images()
         except Exception:
             pass
+        keep_vis_flags(v)
         v.sync()
         time.sleep(1 / 60)
