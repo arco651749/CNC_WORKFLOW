@@ -238,6 +238,9 @@ class CNCTwin:
         gid = m.geom("Mirror_bracket").id                       # 凸包不用，改用上面的方塊
         m.geom_contype[gid] = 0; m.geom_conaffinity[gid] = 0
         self._gid = {mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_GEOM, i): i for i in range(m.ngeom)}
+        if getattr(self, "body_only", True):                    # 顯示只畫 CNC 本體（不畫機殼、下方支架、電箱），見 view_common.py
+            from view_common import hide_stand
+            hide_stand(m, sb.d)
         self._stock_gid = self._gid.get("STOCK")
         self._fix_gids = {self._gid["FIX_" + f["name"]] for f in self.fixtures}
         self._hf_adr = m.hfield_adr[m.hfield("STOCK_hf").id] if self.stock else None
