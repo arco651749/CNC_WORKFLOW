@@ -31,7 +31,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "TOOLS"))
 from gcode_parser import parse_nc                      # noqa: E402
 
-SIM = os.environ.get("GRBLHAL_SIM", "/home/user/grblsim/grblhal-sim/build/grblHAL_sim")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from twin_paths import SIM                      # noqa: E402  Windows: ../grblhal-sim/build/grblHAL_sim.exe
 
 # v14 機台（CNC-DESIGN）：每步 0.005 mm（伺服每轉 1000 脈衝、導程 5 mm）、進給上限 100 mm/s。
 # 加速度、轉角偏差尚未實測，先用保守值；換成真機 `$$` 的輸出即可。

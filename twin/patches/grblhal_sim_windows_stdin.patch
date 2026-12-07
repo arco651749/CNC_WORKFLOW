@@ -1,0 +1,46 @@
+diff --git a/src/platform_windows.c b/src/platform_windows.c
+index fc13feb..8e6459a 100644
+--- a/src/platform_windows.c
++++ b/src/platform_windows.c
+@@ -122,11 +122,38 @@ void platform_kill_thread(plat_thread_t* th)
+     TerminateThread(th->tid, 0);
+ }
+ 
+-//return char if one available.
++//return char if one available, 0 if none, 0xFF on EOF (same contract as platform_linux.c).
++//Console: keyboard via _kbhit/getch. Redirected stdin (file or pipe, e.g. `grblHAL_sim < job.nc`
++//or Python subprocess stdin=file): read the handle directly -- _kbhit() never sees redirected input,
++//so without this the simulator waits forever.
+ uint8_t platform_poll_stdin()
+ {
+-    if (_kbhit())
+-        return getch();
++    static HANDLE hin = NULL;
++    static DWORD ftype = FILE_TYPE_UNKNOWN;
++    if (hin == NULL) {
++        hin = GetStdHandle(STD_INPUT_HANDLE);
++        ftype = (hin == INVALID_HANDLE_VALUE || hin == NULL) ? FILE_TYPE_UNKNOWN : GetFileType(hin);
++    }
++
++    if (ftype == FILE_TYPE_CHAR) {                // interactive console
++        if (_kbhit())
++            return getch();
++        return 0;
++    }
+ 
++    uint8_t c = 0;
++    DWORD n = 0;
++    if (ftype == FILE_TYPE_PIPE) {                // pipe: only read when bytes are waiting (non-blocking)
++        DWORD avail = 0;
++        if (!PeekNamedPipe(hin, NULL, 0, NULL, &avail, NULL))
++            return GetLastError() == ERROR_BROKEN_PIPE ? 0xFF : 0;
++        if (avail == 0)
++            return 0;
++    }
++    if (ftype == FILE_TYPE_DISK || ftype == FILE_TYPE_PIPE) {
++        if (!ReadFile(hin, &c, 1, &n, NULL))
++            return GetLastError() == ERROR_BROKEN_PIPE ? 0xFF : 0;
++        return n == 1 ? c : 0xFF;                 // 0 bytes read = EOF
++    }
+     return 0;
+ }

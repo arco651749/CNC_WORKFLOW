@@ -39,9 +39,8 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "TOOLS"))
 sys.path.insert(0, HERE)
-DESIGN_ROOT = os.environ.get("CNC_DESIGN_ROOT", "/home/user/arco651749/cnc-design")
-os.environ.setdefault("CNC_ROOT", DESIGN_ROOT)
-os.environ.setdefault("MUJOCO_GL", "egl")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from twin_paths import DESIGN_ROOT              # noqa: E402  平台預設（Windows: glfw / 同層 CNC DESIGN）
 sys.path.insert(0, os.path.join(DESIGN_ROOT, "sandbox"))
 
 import mujoco                                              # noqa: E402

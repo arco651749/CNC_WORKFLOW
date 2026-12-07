@@ -8,10 +8,12 @@ machine_path.py — 量測程式共用：v14 幾何換算（只用 CNC-DESIGN ma
 import json
 import math
 import os
+import sys
 
 import numpy as np
 
-DESIGN_ROOT = os.environ.get("CNC_DESIGN_ROOT", "/home/user/arco651749/cnc-design")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from twin_paths import DESIGN_ROOT              # noqa: E402
 MAN = json.load(open(os.path.join(DESIGN_ROOT, "output", "v14", "mujoco", "manifest.json"), encoding="utf-8"))
 RANGE = {k: tuple(v["range"]) for k, v in MAN["joints"].items() if k in ("X", "Y", "Z")}
 SAFE_Z = RANGE["Z"][1]

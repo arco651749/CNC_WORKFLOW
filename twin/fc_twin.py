@@ -31,7 +31,8 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "..", "TOOLS"))
-DESIGN_ROOT = os.environ.get("CNC_DESIGN_ROOT", "/home/user/arco651749/cnc-design")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from twin_paths import DESIGN_ROOT              # noqa: E402
 FCSTD = os.path.join(DESIGN_ROOT, "output", "v14", "CNC_v14_base.FCStd")
 MAN = json.load(open(os.path.join(DESIGN_ROOT, "output", "v14", "mujoco", "manifest.json"), encoding="utf-8"))
 RANGE = {k: tuple(v["range"]) for k, v in MAN["joints"].items() if k in ("X", "Y", "Z")}

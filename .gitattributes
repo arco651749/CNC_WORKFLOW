@@ -1,0 +1,4 @@
+# 補丁、shell 腳本一律 LF（Windows autocrlf 會把 .patch 轉成 CRLF，git apply 失敗）
+*.patch -text
+*.sh text eol=lf
+*.bat text eol=crlf

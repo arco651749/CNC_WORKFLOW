@@ -424,6 +424,8 @@ Stage 2/3 只看「刀尖包絡 vs 工件」；上機前還要問三件事，交
 python3 twin/demo_case01.py claude_case01/out/case01_v6arc.nc --setup clamps --video run.mp4
 ```
 
+**Windows 原生**（不需 WSL）：`powershell -ExecutionPolicy Bypass -File twin\windows\setup_windows.ps1` 一次設定好（w64devkit GCC 編譯 grblHAL 模擬器並套用 Windows stdin 補丁、FreeCAD 匯出 v14 網格、MuJoCo 用 glfw 渲染），說明與實測結果見 `twin/windows/README_windows.md`；路徑預設由 `twin/twin_paths.py` 依平台決定。
+
 case01 v6 實測：
 - 原本的 `.nc` 在 grblHAL 上**整段 T2 半球螺旋被拒收**：`dome_spiral` 的註解有巢狀括號，FreeCAD 後處理又吃掉內層 `(`，變成 `(… c40,40,10) zf 10 …)`，第一個 `)` 就結束註解，後面的字被當成 G-code（error:2 / error:93）。Stage 2/3 解析器會忽略註解，所以 ALL PASS 也抓不到。已修：產生器改方括號、Stage 5 `sanitize_comments`、twin 靜態檢查。
 - 修好後 0 拒收，grblHAL 工時 51.7 min（另 3 次人工換刀）；用 8 mm 高虎鉗鉗口夾毛坯底部 → `T1_08_PerimeterRough` 切到 z 8 時切到鉗口（外框切到 z 0.15，夾持必須在毛坯外側或底下墊高）。

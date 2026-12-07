@@ -1,7 +1,8 @@
 """
 fc_render.py — 用 FreeCAD GUI 畫 v14 機台在某個姿勢 + 切削後的毛坯（xvfb 無頭）
 
-    xvfb-run -a -s "-screen 0 1600x1200x24" /opt/freecad11/bin/freecad twin/fc_render.py
+    xvfb-run -a -s "-screen 0 1600x1200x24" /opt/freecad11/bin/freecad twin/fc_render.py          (Linux)
+    "C:\\Program Files\\FreeCAD 1.1\\bin\\freecad.exe" twin\\fc_render.py                           (Windows：短暫開視窗，存檔後自動關閉)
     環境變數：FC_OUT（fc_twin 的輸出資料夾，讀 final.npz / report.json）、FC_AXES="X,Y,Z"（預設 = 第一個事件或 Z 上方）、FC_PNG
 """
 import json
