@@ -57,12 +57,34 @@ EDGES_NPZ = os.path.join(os.path.dirname(os.path.abspath(__file__)), "out", "edg
 EDGE_RGBA = (0.05, 0.05, 0.06, 1.0)
 
 
+def ensure_edges(path=EDGES_NPZ):
+    """描邊資料不存在、或比 v14 FCStd / fc_edges.py 舊 → 自動用 freecadcmd 跑 fc_edges.py 重產（約 10 s）。
+    回傳 True = 資料可用。找不到 FreeCAD 時印提示、回傳原本的狀態（舊資料還是能用）。"""
+    import subprocess
+    from twin_paths import DESIGN_ROOT, FREECADCMD
+    here = os.path.dirname(os.path.abspath(__file__))
+    srcs = [os.path.join(DESIGN_ROOT, "output", "v14", "CNC_v14_base.FCStd"), os.path.join(here, "fc_edges.py")]
+    have = os.path.exists(path)
+    newest = max((os.path.getmtime(f) for f in srcs if os.path.exists(f)), default=0)
+    if have and os.path.getmtime(path) >= newest:
+        return True
+    print(("描邊資料比 CAD 舊" if have else "沒有描邊資料") + "，用 FreeCAD 產生（約 10 s）…", flush=True)
+    try:
+        env = dict(os.environ, PYTHONIOENCODING="utf-8")
+        r = subprocess.run([FREECADCMD, os.path.join(here, "fc_edges.py")], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=900, env=env)
+        line = next((ln for ln in r.stdout.splitlines() if ln.lstrip().startswith("EDGES")), None)
+        print(line or ("fc_edges.py 失敗：" + (r.stderr or r.stdout)[-500:]))
+    except Exception as e:                                   # 沒有 FreeCAD：有舊資料就用舊的
+        print("無法執行 FreeCAD（", e, "）；手動：freecadcmd twin/fc_edges.py")
+    return os.path.exists(path)
+
+
 def add_edges(spec, path=EDGES_NPZ, radius_mm=0.22):
     """把 fc_edges.py 抽出的 CAD 邊（BREP 邊，不是 STL 三角形邊）加進模型：每條線段做成細三稜柱，每個 body 合成一個網格
     （跟著 X/Y/Z 軸動，被零件擋住的部分會被遮住）。要在編譯前呼叫（CNCTwin.edges = True 時 _build() 會呼叫）。
     回傳加入的 geom 名稱；沒有 npz 時印提示並回傳空串列。"""
-    if not os.path.exists(path):
-        print("沒有描邊資料，先執行：freecadcmd twin/fc_edges.py  →", path)
+    if not ensure_edges(path):
         return []
     mat = spec.add_material(); mat.name = "edge_mat"
     mat.rgba = list(EDGE_RGBA); mat.specular = 0.0; mat.shininess = 0.0; mat.reflectance = 0.0

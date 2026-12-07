@@ -75,6 +75,11 @@ if (-not (Test-Path $meshes) -or -not (Get-ChildItem $meshes -Filter *.stl -Erro
   & $Python "sandbox/build_mjcf.py"
   Pop-Location
 }
+# CAD edges for the viewers' outline mode (E key); view_common also regenerates them when missing or older than the FCStd
+if (-not (Test-Path (Join-Path $Twin "out\edges\v14_edges.npz"))) {
+  $env:PYTHONIOENCODING = "utf-8"
+  & $FreeCADCmd (Join-Path $Twin "fc_edges.py") | Out-Null
+}
 
 Step "6/6 check"
 & $Python (Join-Path $Twin "twin_paths.py")

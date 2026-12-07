@@ -234,8 +234,9 @@ python3 twin/probe_grid.py --points="-30,-30 -10,-32 -32,-10" --top 137 -o probe
 - **顯示只畫 CNC 本體**：底座框架、立柱與橫樑、X/Y/Z 組件、工作台、主軸頭、探棒。機殼外牆、下方支架、電箱不畫。
   v14 的底座網格依顏色合併（機殼、支架、框架在同一網格），所以 `view_common.hide_stand()` 依空間範圍
   `BODY_BOX_MM` 裁掉範圍外的三角面。`CNCTwin._build()` 預設套用（`tw.body_only = False` 可關閉），只影響顯示，不影響碰撞。
-- **描邊（E 鍵開關）**：畫零件真實的邊（FCStd 的 BREP 邊），不是 STL 三角形邊。先執行一次
-  `freecadcmd twin/fc_edges.py`（約 10 s，輸出 `out/edges/v14_edges.npz`，不進 git）。平滑邊（圓角交界、圓柱接縫）、
+- **描邊（E 鍵開關）**：畫零件真實的邊（FCStd 的 BREP 邊），不是 STL 三角形邊。資料由 `fc_edges.py`
+  產生（約 10 s，`out/edges/v14_edges.npz`，不進 git）：開檢視時若沒有資料、或 v14 FCStd 比較新，`view_common.ensure_edges()`
+  會自動呼叫 freecadcmd 重產；Windows 一鍵設定（`setup_windows.ps1`）匯出 v14 網格後也會產生。平滑邊（圓角交界、圓柱接縫）、
   小五金、機殼範圍外不畫。每條邊做成細三稜柱、每個 body 合成一個網格，所以跟著 X/Y/Z 動、會被零件擋住。
   兩個檢視預設開啟（`tw.edges = True`）；twin 自己加的毛坯、刀、夾具沒有描邊。相機取像不開。
 - **手動寸動（J 鍵）**：播放中按 J 暫停並從目前位置接手：←→ X、↑↓ Y、PageUp/PageDown Z（機械座標方向）、`[ ]` 寸動量
