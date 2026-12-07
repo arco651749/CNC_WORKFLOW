@@ -253,9 +253,10 @@ if a.fly or a.probe:                                # 只留一段：飛拍 = �
                results=[(max(0, k - k0), r) for k, r in rec["results"] if k0 <= k <= k1])
 
 tw = make_twin()
+tw.edges = True                                     # 描邊（CAD 真實邊界，E 切換）
 tw._build()
 m, d, sb = tw.sb.m, tw.sb.d, tw.sb
-from view_common import hide_stand, nice_lighting   # noqa: E402
+from view_common import hide_stand, nice_lighting, toggle_edges   # noqa: E402
 hide_stand(m, d)                                    # 只畫 CNC 本體
 nice_lighting(m)                                    # 陰影平滑（只影響檢視）
 P = np.array([p[:5] for p in rec["poses"]], float)
@@ -276,7 +277,7 @@ for i, img, s in rec["shots"]:
 results = rec["results"]
 if a.probe:
     print(f"探棒接觸 {sum(map(len, contacts.values()))} 次")
-print(f"{len(P)} 個姿勢，播放約 {T[-1] / a.speed:.0f} s；空白鍵 暫停、+/- 調速、R 重播、C 跟隨刀尖")
+print(f"{len(P)} 個姿勢，播放約 {T[-1] / a.speed:.0f} s；空白鍵 暫停、+/- 調速、R 重播、C 跟隨刀尖、E 描邊")
 
 state = dict(paused=False, speed=a.speed, reset=False, follow=False)
 CAM_ID = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_CAMERA, "cam")
@@ -317,6 +318,8 @@ def on_key(key):
         state["reset"] = True
     elif key == 67:
         state["follow"] = not state["follow"]
+    elif key == 69:                                 # E：描邊 開 / 關
+        toggle_edges(m)
 
 
 def pose(i):

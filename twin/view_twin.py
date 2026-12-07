@@ -6,7 +6,7 @@ view_twin.py — 用 MuJoCo 互動視窗即時播放 v14 機台加工（可旋�
 - 機台、夾具、刀具與 demo_case01.py 相同（完美對位）。毛坯高度場邊播邊切，主軸頭照軌跡移動。
 - 軌跡直接取自 G-code（gcode_parser，G2/G3 已插補），依各段 F 與 G0 = 3000 mm/min 計時，
   所以可以立刻開始播放（grblHAL 的精確軌跡與碰撞檢查請用 demo_case01.py / fc_twin.py）。
-- 操作：滑鼠左鍵拖曳旋轉、右鍵平移、滾輪縮放；空白鍵 暫停/繼續；+/- 加速/減速；R 從頭重播。
+- 操作：滑鼠左鍵拖曳旋轉、右鍵平移、滾輪縮放；空白鍵 暫停/繼續；+/- 加速/減速；R 從頭重播；E 描邊（零件真實邊界，先跑 freecadcmd twin/fc_edges.py）開 / 關。
   Windows 不需設定；Linux 需要有顯示器（不能用 MUJOCO_GL=egl）。
 """
 import argparse
@@ -49,10 +49,11 @@ else:
     for nm, cx, cy in (("clamp_w", -16, 40), ("clamp_e", sx + 14, 40), ("clamp_s", 40, -16), ("clamp_n", 40, sy + 14)):
         w, h = (12, 30) if nm in ("clamp_w", "clamp_e") else (30, 12)
         tw.add_fixture(nm, size=(w, h, 12), centre_work=(cx, cy))
+tw.edges = True                                     # 描邊（CAD 真實邊界，E 切換）
 tw._build()
 m, d = tw.sb.m, tw.sb.d
 hf_id = m.hfield("STOCK_hf").id
-from view_common import hide_stand, nice_lighting   # noqa: E402
+from view_common import hide_stand, nice_lighting, toggle_edges   # noqa: E402
 hide_stand(m, d)                                    # 只畫 CNC 本體
 nice_lighting(m)                                    # 陰影平滑（只影響檢視）
 H0 = tw.hm.H.copy()
@@ -74,7 +75,7 @@ for mv in moves:
     t += dt
 T_END = t
 print(f"{len(seg)} 段，播放計時 {T_END / 60:.1f} min（機台時間），倍速 {a.speed:g}x → 約 {T_END / a.speed:.0f} s")
-print("操作：空白鍵 暫停/繼續、+/- 調速、R 重播；滑鼠拖曳旋轉、滾輪縮放")
+print("操作：空白鍵 暫停/繼續、+/- 調速、R 重播、E 描邊；滑鼠拖曳旋轉、滾輪縮放")
 
 state = dict(paused=False, speed=a.speed, reset=False)
 
@@ -88,6 +89,8 @@ def on_key(key):
         state["speed"] /= 1.5; print(f"speed {state['speed']:.0f}x")
     elif key == 82:                                 # 'R'
         state["reset"] = True
+    elif key == 69:                                 # 'E' 描邊 開 / 關
+        toggle_edges(m)
 
 
 def tool_of(n, lost=False):

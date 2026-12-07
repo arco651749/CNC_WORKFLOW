@@ -1,4 +1,7 @@
 """view_common.py — 互動檢視（view_twin.py / view_setup.py）共用的小工具"""
+import math
+import os
+
 import mujoco
 import numpy as np
 
@@ -47,3 +50,60 @@ def nice_lighting(m, target=(-0.03, 0.0, 0.12)):
         m.light_active[1] = 0
     m.vis.headlight.ambient[:] = [0.32, 0.32, 0.32]
     m.vis.headlight.diffuse[:] = [0.45, 0.45, 0.45]
+
+
+# ---------------------------------------------------------------- 描邊（CAD 真實邊界）
+EDGES_NPZ = os.path.join(os.path.dirname(os.path.abspath(__file__)), "out", "edges", "v14_edges.npz")
+EDGE_RGBA = (0.05, 0.05, 0.06, 1.0)
+
+
+def add_edges(spec, path=EDGES_NPZ, radius_mm=0.22):
+    """把 fc_edges.py 抽出的 CAD 邊（BREP 邊，不是 STL 三角形邊）加進模型：每條線段做成細三稜柱，每個 body 合成一個網格
+    （跟著 X/Y/Z 軸動，被零件擋住的部分會被遮住）。要在編譯前呼叫（CNCTwin.edges = True 時 _build() 會呼叫）。
+    回傳加入的 geom 名稱；沒有 npz 時印提示並回傳空串列。"""
+    if not os.path.exists(path):
+        print("沒有描邊資料，先執行：freecadcmd twin/fc_edges.py  →", path)
+        return []
+    mat = spec.add_material(); mat.name = "edge_mat"
+    mat.rgba = list(EDGE_RGBA); mat.specular = 0.0; mat.shininess = 0.0; mat.reflectance = 0.0
+    names = []
+    E = np.load(path)
+    for b in E.files:
+        S = E[b].astype(np.float64) / 1000.0                       # (N, 2, 3) m
+        if len(S) == 0:
+            continue
+        p0, p1 = S[:, 0], S[:, 1]
+        t = p1 - p0
+        t /= np.linalg.norm(t, axis=1, keepdims=True) + 1e-12
+        a = np.where((np.abs(t[:, 0]) < 0.9)[:, None], [1.0, 0, 0], [0, 1.0, 0])
+        n1 = np.cross(t, a); n1 /= np.linalg.norm(n1, axis=1, keepdims=True)
+        n2 = np.cross(t, n1)
+        r = radius_mm / 1000.0
+        ring = [r * (math.cos(th) * n1 + math.sin(th) * n2) for th in (0.0, 2 * math.pi / 3, 4 * math.pi / 3)]
+        V = np.concatenate([np.stack([p0 + q for q in ring], 1), np.stack([p1 + q for q in ring], 1)], 1)   # (N, 6, 3)
+        base = (np.arange(len(S)) * 6)[:, None]
+        quads = []
+        for i in range(3):
+            j = (i + 1) % 3
+            quads += [(i, j, 3 + j), (i, 3 + j, 3 + i)]
+        F = (base[:, None, :] + np.array(quads)[None]).reshape(-1, 3)
+        ms = spec.add_mesh(); ms.name = f"edge_{b}"
+        ms.uservert = V.reshape(-1).tolist(); ms.userface = F.reshape(-1).tolist()
+        ms.inertia = mujoco.mjtMeshInertia.mjMESH_INERTIA_SHELL
+        body = spec.worldbody if b == "base" else spec.body(b)
+        g = body.add_geom(); g.name = f"edge_{b}"; g.type = mujoco.mjtGeom.mjGEOM_MESH; g.meshname = ms.name
+        g.material = "edge_mat"; g.contype = 0; g.conaffinity = 0; g.group = 1; g.mass = 0
+        names.append(g.name)
+    return names
+
+
+def toggle_edges(m, on=None):
+    """顯示 / 隱藏描邊（改 rgba alpha，viewer 每幀讀模型，立即生效）。回傳新狀態"""
+    ids = [i for i in range(m.ngeom) if (mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_GEOM, i) or "").startswith("edge_")]
+    if not ids:
+        return False
+    mid = m.material("edge_mat").id
+    if on is None:
+        on = m.mat_rgba[mid][3] < 0.5
+    m.mat_rgba[mid][3] = 1.0 if on else 0.0
+    return on

@@ -229,6 +229,9 @@ class CNCTwin:
         c.proj = mujoco.mjtProjection.mjPROJ_ORTHOGRAPHIC; c.fovy = MAN["camera"]["fov"][0] / 1000
         spec.visual.global_.offwidth = max(spec.visual.global_.offwidth, 1600)
         spec.visual.global_.offheight = max(spec.visual.global_.offheight, 1600)
+        if getattr(self, "edges", False):                       # 互動檢視的描邊（CAD 真實邊界，fc_edges.py），見 view_common.add_edges
+            from view_common import add_edges
+            add_edges(spec)
         sb._compile()
         m = sb.m
         m.vis.headlight.ambient[:] = [0.38, 0.38, 0.38]; m.vis.headlight.diffuse[:] = [0.55, 0.55, 0.55]   # 所有相機同一組光
