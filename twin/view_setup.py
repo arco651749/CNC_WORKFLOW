@@ -255,8 +255,9 @@ if a.fly or a.probe:                                # 只留一段：飛拍 = �
 tw = make_twin()
 tw._build()
 m, d, sb = tw.sb.m, tw.sb.d, tw.sb
-from view_common import hide_stand                  # noqa: E402
-hide_stand(m, d)                                    # 只畫 CNC 主體，不畫下方支架
+from view_common import hide_stand, nice_lighting   # noqa: E402
+hide_stand(m, d)                                    # 只畫 CNC 本體
+nice_lighting(m)                                    # 陰影平滑（只影響檢視）
 P = np.array([p[:5] for p in rec["poses"]], float)
 tool = [p[5] for p in rec["poses"]]
 lab = [p[6] for p in rec["poses"]]

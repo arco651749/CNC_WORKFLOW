@@ -27,3 +27,23 @@ def hide_stand(m, d, box_mm=BODY_BOX_MM):
         F[bad] = 0
         n_hidden += int(bad.sum())
     return n_hidden
+
+
+def nice_lighting(m, target=(-0.03, 0.0, 0.12)):
+    """互動檢視用的光影（只給 viewer 用；相機取像的光源不動，免得影響飛拍影像與毛坯辨識）。
+    原本主光源（light 0）在 2.6 m 外、照射角 45°，2048 的陰影貼圖攤在好幾公尺上 → 陰影鋸齒很粗。
+    改成：主光源拉近到工作區斜上方約 1.1 m、照射角 22°，陰影貼圖 8192；關掉主軸旁的小聚光燈（light 1，
+    在毛坯上留下硬邊白色弧形）；頭燈調暗一點補環境光。"""
+    m.vis.quality.shadowsize = 8192
+    m.vis.quality.offsamples = 8
+    tgt = np.array(target, float)
+    p = np.array([0.35, -0.55, 0.95])
+    m.light_pos[0] = p
+    m.light_dir[0] = (tgt - p) / np.linalg.norm(tgt - p)
+    m.light_cutoff[0] = 22.0
+    m.light_exponent[0] = 2.0
+    m.light_diffuse[0] = [0.75, 0.75, 0.75]
+    if m.nlight > 1:
+        m.light_active[1] = 0
+    m.vis.headlight.ambient[:] = [0.32, 0.32, 0.32]
+    m.vis.headlight.diffuse[:] = [0.45, 0.45, 0.45]

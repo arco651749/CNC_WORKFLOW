@@ -52,8 +52,9 @@ else:
 tw._build()
 m, d = tw.sb.m, tw.sb.d
 hf_id = m.hfield("STOCK_hf").id
-from view_common import hide_stand                  # noqa: E402
-hide_stand(m, d)                                    # 只畫 CNC 主體，不畫下方支架
+from view_common import hide_stand, nice_lighting   # noqa: E402
+hide_stand(m, d)                                    # 只畫 CNC 本體
+nice_lighting(m)                                    # 陰影平滑（只影響檢視）
 H0 = tw.hm.H.copy()
 
 # ---------------------------------------------------------------- 軌跡（工件座標 + 時間）
