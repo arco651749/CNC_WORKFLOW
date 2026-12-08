@@ -20,14 +20,14 @@
 | 步驟 | 做什麼 | 指令 / 檔案 |
 | :--- | :--- | :--- |
 | 1. 開設定檔 | 產生範本，填毛坯、刀具、夾具、名目位置 | `python twin/run_case.py --new <工件>` → 編輯 `twin/cases/<工件>.json` |
-| 2. 編程 | 照 `FreeCAD_CNC_Workflow.md`，以 `claude_case01/` 為範本開 `claude_<工件>/`：建模型（設計形狀存成 FCStd 的 `Target` 或 STEP）、`01_generate_toolpath.py` 選工序與參數、`05_postprocess.py` 後處理。**這一步依工件形狀而定，要逐件規劃**（AI agent 照流程文件做） | 設定檔 `toolpath.steps` 寫上這些指令 |
+| 2. 編程 | 照 `FreeCAD_CNC_Workflow.md`，以 `claude_test01/`（STEP 一般工件）或 `claude_case01/`（球面）為範本開 `claude_<工件>/`，03 的目標與規則要依工件重寫：建模型（設計形狀存成 FCStd 的 `Target` 或 STEP）、`01_generate_toolpath.py` 選工序與參數、`05_postprocess.py` 後處理。**這一步依工件形狀而定，要逐件規劃**（AI agent 照流程文件做） | 設定檔 `toolpath.steps` 寫上這些指令 |
 | 3. 刀路驗證 | Stage 2 切削模擬、Stage 3 殘料與過切，不過就回步驟 2 | 設定檔 `toolpath.verify` |
 | 4. 一鍵跑完 | 編程 → 驗證 → 對刀 → 探棒量頂面 → 飛拍校正工件 → 修 G-code → 虛擬加工 → 刀具檢查 → 比對設計 → 錄好播放資料 | `python twin/run_case.py <工件> --regen --verify` |
 | 5. 看結果 | `twin/out/cases/<工件>/summary.json`（摘要）、`setup/report.json`（完整報告）、`setup/<工件>_setup.nc`（修好的上機程式） | — |
 | 6. 看畫面 | 量測播放、加工播放、手動寸動 | `view_setup.py --case <工件>`、`view_twin.py --case <工件>`、`view_jog.py --case <工件>` |
 
 步驟 4 的對刀、校正工件、虛擬加工對任何工件都通用；只有步驟 2 的編程要依形狀規劃。
-現有設定檔：`case01_v7s`（縮小版半球，預設）、`case01_v6`（原版）。
+現有設定檔：`case01_v7s`（縮小版半球，預設）、`case01_v6`（原版）、`test01`（STEP 一般工件：底座 + 圓柱凸台 + R3 圓角，Sonnet subagent 照文件從零做出來的）。
 
 ## 一、流程總表（照實際上機的順序）
 

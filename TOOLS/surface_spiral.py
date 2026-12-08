@@ -161,14 +161,29 @@ class CLField:
         return _unit((-float(zx), -float(zy), 1.0))
 
 
-def _ray_boundary(polys, cx, cy, phis):
-    """polys: [[(x, y), ...], ...] 封閉多邊形（例如曲面在 XY 的外框）。回傳每條射線第一次穿出的距離。"""
+def _inside_any(polys, x, y):
+    """點 (x, y) 是否落在任一多邊形內（even-odd）"""
+    for P in polys:
+        xa, ya = P[:, 0], P[:, 1]
+        xb, yb = np.roll(xa, -1), np.roll(ya, -1)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            cross = ((ya > y) != (yb > y)) & (x < (xb - xa) * (y - ya) / (yb - ya) + xa)
+        if np.count_nonzero(cross) % 2 == 1:
+            return True
+    return False
+
+
+def _ray_boundary(polys, cx, cy, phis, gap=0.05):
+    """polys: [[(x, y), ...], ...] 封閉多邊形（例如各選取面外框在 XY 的投影）。
+    回傳每條射線「離開所有多邊形的聯集」的距離：多選相鄰面時（例如凸台平頂 + 圓角），射線穿過面與面的共用邊不算出界
+    （以前取最近的外框 → 停在內側那個面的邊上，外側的面只切到一部分，而且不報錯）。
+    小於 gap（mm）的縫隙（相鄰面離散化的誤差）不算出界。"""
     if not polys:
         return np.full(len(phis), np.inf)
+    Ps = [np.asarray(p, float) for p in polys]
     dx, dy = np.cos(phis)[:, None], np.sin(phis)[:, None]
-    best = np.full(len(phis), np.inf)
-    for poly in polys:
-        P = np.asarray(poly, float)
+    cand = []
+    for P in Ps:
         A, B = P, np.roll(P, -1, axis=0)
         ex, ey = (B[:, 0] - A[:, 0])[None, :], (B[:, 1] - A[:, 1])[None, :]
         ax, ay = (A[:, 0] - cx)[None, :], (A[:, 1] - cy)[None, :]
@@ -177,8 +192,16 @@ def _ray_boundary(polys, cx, cy, phis):
             t = (ax * ey - ay * ex) / den           # 射線參數
             u = (ax * dy - ay * dx) / den           # 邊參數
         hit = (np.abs(den) > 1e-12) & (t > 1e-9) & (u >= 0) & (u <= 1)
-        best = np.minimum(best, np.where(hit, t, np.inf).min(axis=1))
-    return best
+        cand.append(np.where(hit, t, np.inf))
+    T = np.concatenate(cand, axis=1)
+    out = np.full(len(phis), np.inf)
+    for i, phi in enumerate(phis):
+        c, s = math.cos(phi), math.sin(phi)
+        for t in np.sort(T[i][np.isfinite(T[i])]):
+            if not _inside_any(Ps, cx + c * (t + gap), cy + s * (t + gap)):
+                out[i] = t
+                break
+    return out
 
 
 def surface_spiral(field, center, scallop=0.005, *, z_floor=None, boundary=None, boundary_extend=None,
@@ -323,6 +346,13 @@ def surface_spiral(field, center, scallop=0.005, *, z_floor=None, boundary=None,
         slope = slope[idx] + (slope[nxt] - slope[idx]) * frac
         psi = psi[idx] + (psi[nxt] - psi[idx]) * frac
     Zt = field.tip(X, Y)
+    # 刀尖低於 z_floor 的點拉回 z_floor：選取面下緣接著垂直壁時（例如凸台圓角下面是側壁），刀尖對 ρ 在相切處不連續，
+    # 最後一圈 / 內插點可能落到壁外，tip 直接掉到底面（test01 實測一點掉到 Z6）。拉高刀尖只會少切、不會過切
+    n_floor = 0
+    if z_floor is not None:
+        low = Zt < z_floor - 0.05
+        n_floor = int(low.sum())
+        Zt = np.where(low, z_floor, Zt)
 
     # ---- 3. 進給排程（坡度 → β）
     def ratio_of(sl):
@@ -394,7 +424,7 @@ def surface_spiral(field, center, scallop=0.005, *, z_floor=None, boundary=None,
             cut(p, float(F[-1]))
     g("G0", z_only=safe_z)
 
-    info = dict(stepover_3d=round(s, 4), loops=n_loops, points=int(len(X)), lines=len(out),
+    info = dict(stepover_3d=round(s, 4), loops=n_loops, points=int(len(X)), lines=len(out), floor_clamped=n_floor,
                 L_end_min=round(float(L_end.min()), 2), L_end_max=round(float(L_end.max()), 2),
                 rho_end_min=round(float(end.min()), 3), rho_end_max=round(float(end.max()), 3),
                 z_min=round(float(Zt.min()), 4), z_max=round(float(Zt.max()), 4),

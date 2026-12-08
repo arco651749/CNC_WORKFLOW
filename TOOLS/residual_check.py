@@ -54,21 +54,25 @@ class Gate:
 
 # ------------------------------------------------------------------ Tier 1
 def check_coverage(op_stats, rules, gate):
-    """rules: list of dict(name, op (名稱前綴), key, 以及 eq+tol / ge / le 其一)
-    例: dict(name="肩部到 Z10", op="T1_03", key="minZ", eq=10.0, tol=1e-3)"""
+    """rules: list of dict(name, op (名稱前綴), key, 以及 eq+tol，或 ge、le（可同時給 = 範圍）)
+    例: dict(name="肩部到 Z10", op="T1_03", key="minZ", eq=10.0, tol=1e-3)
+        dict(name="螺旋最低刀尖", op="T2_07", key="minZ", ge=8.0, le=8.6)"""
     for r in rules:
         st = next((v for k, v in op_stats.items() if k.startswith(r["op"])), None)
         if st is None:
             gate(r["name"], False, f"找不到工序 {r['op']}*")
             continue
         v = st.get(r["key"])
+        conds = []
         if "eq" in r:
-            ok = v is not None and abs(v - r["eq"]) <= r.get("tol", 1e-3)
-            want = f"== {r['eq']} ± {r.get('tol', 1e-3)}"
-        elif "ge" in r:
-            ok = v is not None and v >= r["ge"]; want = f">= {r['ge']}"
-        else:
-            ok = v is not None and v <= r["le"]; want = f"<= {r['le']}"
+            conds.append((v is not None and abs(v - r["eq"]) <= r.get("tol", 1e-3), f"== {r['eq']} ± {r.get('tol', 1e-3)}"))
+        if "ge" in r:
+            conds.append((v is not None and v >= r["ge"], f">= {r['ge']}"))
+        if "le" in r:
+            conds.append((v is not None and v <= r["le"], f"<= {r['le']}"))
+        if not conds:
+            raise ValueError(f"check_coverage 規則 {r['name']!r} 沒有 eq / ge / le")
+        ok = all(c for c, _ in conds); want = " 且 ".join(w for _, w in conds)
         gate(r["name"], ok, f"{r['op']}.{r['key']} = {v if v is None else round(v, 4)} (要求 {want})")
 
 

@@ -8,9 +8,11 @@ fc_surface_spiral.py — 在 FreeCAD CAM Job 裡建立「曲面螺旋（surface 
 GUI：TOOLS/macros/SurfaceSpiral.FCMacro（在 Job 模型上選一個或多個曲面 → 執行巨集）。
 
 自動決定：
-  center   選取面的最高點（XY）—— 螺旋從這裡開始往外
+  center   選取面的最高點（XY）—— 螺旋從這裡開始往外；最高處是平面（凸台平頂）時用平頂面的形心
   z_floor  選取面的最低 Z（凸台根部的底面）；刀尖降到這裡的那一圈就是最後的等高圈
-  boundary 選取面外框在 XY 的投影；射線超過外框 + 刀具半徑也會停
+  boundary 選取面外框在 XY 投影的聯集（可多選相鄰面，例如平頂 + 圓角）；射線離開聯集 + 刀具半徑也會停
+  注意：選取面的最低處若接著垂直壁（例如圓角下面是凸台側壁），z_floor="auto" 會停在圓角下緣，
+        球刀碰不到那麼低 → 給數值 z_floor（見 FreeCAD_CNC_Workflow.md「球刀精修貼著垂直壁」）
   高度場   用「整個模型」(base.Shape) 算，所以刀具不會撞進選取面以外的幾何
 與 FreeCAD 內建 3D Surface Spiral 的差異見 surface_spiral.py 檔頭與 FreeCAD_CNC_Workflow.md。
 """
@@ -30,11 +32,24 @@ def region_from_faces(faces, deflection=0.05):
     for f in faces[1:]:
         bb.add(f.BoundBox)
     top, ztop = None, -1e18
+    allp = []
     for f in faces:
         pts, _ = f.tessellate(deflection)
+        allp += [(p.x, p.y, p.z) for p in pts]
         for p in pts:
             if p.z > ztop:
                 ztop, top = p.z, (p.x, p.y)
+    # 最高處是平面（凸台平頂、平台）時，「最高點」只是三角化的任意一個頂點（常在平面邊緣）→ 改用平頂面的形心；
+    # 不是單一平面但有一圈同高的點（例如環形頂）→ 用那些點的平均
+    flat = [f for f in faces if f.BoundBox.ZLength < 1e-6 and abs(f.BoundBox.ZMax - ztop) < 1e-6]
+    if flat:
+        c = flat[0].CenterOfMass
+        top = (c.x, c.y)
+    else:
+        P = np.array(allp)
+        hi = P[P[:, 2] > ztop - 1e-4]
+        if len(hi) > 2:
+            top = (float(hi[:, 0].mean()), float(hi[:, 1].mean()))
     polys = []
     for f in faces:
         pts = f.OuterWire.discretize(Deflection=deflection)
@@ -73,7 +88,7 @@ def add_surface_spiral_op(job, tc, base, faces, name="SurfaceSpiral", center=Non
     """在 job 中建立 surface spiral Custom 工序。回傳 (op, info)。
 
     base, faces : 模型物件與面名稱 list（例如 model, ["Face7"]）
-    center      : (x, y)；None = 選取面最高點
+    center      : (x, y)；None = 選取面最高點（平頂 = 平頂面形心）
     z_floor     : "auto" = 選取面最低 Z；None = 只看外框；或給數值
     res         : 設計高度場解析度；"auto" = 先用 0.1 mm，選取面若有坡度 > steep_deg（預設 70°）的區域，改用 0.05 mm
                   （陡壁上單一三角面的平面片外插會高估刀尖 → 殘料；case02 半球實測 75~90° 帶 0.1 mm → 0.034、0.05 mm → 0.006）

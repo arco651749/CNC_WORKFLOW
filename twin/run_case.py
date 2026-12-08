@@ -26,9 +26,10 @@ from workpiece import CASES, Workpiece             # noqa: E402
 
 TEMPLATE = {
     "name": "NAME",
-    "_note": "工件說明（尺寸、材料、特徵）",
+    "_note": "工件說明（尺寸、特徵）",
+    "material": "AL6061",
     "toolpath": {
-        "_note": "nc = 上機用 G-code；steps = 重新產生它的指令（在 cwd 執行，{freecadcmd}/{python} 自動換成實際路徑）；verify = 刀路驗證",
+        "_note": "nc = 上機用 G-code；steps = 重新產生它的指令（在 cwd 執行，{freecadcmd}/{python} 自動換成實際路徑）；verify = 刀路驗證。TAG 要和 cfg 的 tag 一致（02/03/05 用它讀 out/stage1_<tag>.json）",
         "nc": "claude_NAME/out/NAME_arc.nc",
         "cwd": "claude_NAME",
         "env": {"CASE_CFG": "cfg.json"},
@@ -37,11 +38,11 @@ TEMPLATE = {
         "verify": [["{freecadcmd}", "02_simulate_cut.py", "out/NAME_arc.nc", "TAG"],
                    ["{freecadcmd}", "03_check_residual.py", "TAG"]]
     },
-    "design": {"_note": "設計形狀：.FCStd + object（物件 Label）或 .step", "file": "claude_NAME/out/NAME.FCStd", "object": "Target"},
+    "design": {"_note": "設計形狀：.step（建議）或 .FCStd + object（物件 Label）", "file": "test_parts/NAME.step"},
     "stock": {"_note": "毛坯：設計座標最小角 + 尺寸（mm）", "min": [-1, -1, 0], "size": [82, 82, 25]},
     "tools": {"1": {"kind": "flat", "d": 6, "flute": 22}, "2": {"kind": "ball", "d": 6, "flute": 22}},
     "fixtures": "clamps",
-    "nominal": {"_note": "agent 知道的：設計原點大約在工作台哪裡（z = 台面 110）、刀具伸出名目值", "origin": [-40, -40, 110], "stickout": 40},
+    "nominal": {"_note": "agent 知道的：設計原點大約在工作台哪裡 = (−毛坯中心 x, −毛坯中心 y, 110)、刀具伸出名目值", "origin": [-40, -40, 110], "stickout": 40},
     "scenario": {"_note": "模擬用真相（只有 twin 知道）；fault 可刪", "origin_offset": [2.0, -1.5, 2.0], "yaw": 0.5,
                  "stickout": {"1": 41.0, "2": 34.0}},
     "measure": {"probe_grid": 5, "probe_margin": 6, "probe_clear": 2.0, "pano_margin": 10}

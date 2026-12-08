@@ -8,8 +8,15 @@
    - 編程：`FreeCAD_CNC_Workflow.md`。必讀第一章（三階段閉環、Stage 0 必問）、第二／三章（刀路選擇）、第四章 Gotchas。
    - 之後的流程：`twin/PROGRAMS.md` 的「換一個新工件：照這個流程」。
 2. **Stage 0 必問**：寫刀路前，先問使用者 `FreeCAD_CNC_Workflow.md` Stage 0 表格裡的問題（外框要不要銑、底部留肉厚、曲面走法…），還有材料、夾持方式、可用刀具。答案寫進案例的 cfg。
-3. **開工件設定檔**：`python twin/run_case.py --new <工件>`，填 `twin/cases/<工件>.json`（欄位說明在 `twin/workpiece.py` 開頭，範例 `twin/cases/case01_v7s.json`）。
-4. **編程**：以 `claude_case01/` 為範本開 `claude_<工件>/`（01 產生刀路、02 切削模擬、03 殘料／過切、05 後處理、06 歸檔）。
+3. **開工件設定檔**：`python twin/run_case.py --new <工件>`，填 `twin/cases/<工件>.json`（欄位說明在 `twin/workpiece.py` 開頭，範例 `twin/cases/test01.json`、`case01_v7s.json`）。
+   - `design` 直接指向客戶的 STEP 最單純。
+   - `nominal.origin` = (−毛坯中心 x, −毛坯中心 y, 110)。
+   - 毛坯頂面要在台面上約 28 mm 以內（相機對焦範圍），否則全景只能離焦拍。
+4. **編程**：開 `claude_<工件>/`（01 產生刀路、02 切削模擬、03 殘料／過切、05 後處理、06 歸檔）。範本：
+   - 客戶給 STEP 的一般工件 → **`claude_test01/`**（STEP 讀進來、設計高度場當目標，平面 + 垂直壁 + 圓角）。
+   - 球面（半球、球冠）→ `claude_case01/`（解析目標，`dome_spiral`）。
+   - 範本的 `03_check_residual.py` 裡目標幾何、Tier 1 規則、分區公差都是那個工件專屬的，**要依新工件重寫**，不是只改參數。
+   - tag 要一致：01 的 cfg tag、05 的第 3 個參數、02 / 03 的 tag（02 / 03 / 05 用它讀 `out/stage1_<tag>.json`）。
    - 通用邏輯 `import` 自 `TOOLS/`，案例資料夾只放這個工件專屬的東西。
    - 設計形狀存成 FCStd 的 `Target` 物件或 STEP，給設定檔的 `design` 用。
    - Stage 3 不過就回頭改 01，直到零過切、殘料達標。

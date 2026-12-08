@@ -8,13 +8,20 @@ workpiece.py — 工件設定檔（twin/cases/*.json）：換一個工件只要�
 
 設定檔欄位（路徑都相對於 CNC_WORKFLOW；以 "_" 開頭的欄位是註解）：
   name          工件名稱（輸出到 twin/out/cases/<name>/）
+  material      材料（記錄用，例如 "AL6061"；Stage 0 的答案，進給轉速寫在案例 cfg）
   toolpath      nc：上機用的 G-code；cwd / env / steps：重新產生 G-code 的指令（{freecadcmd}、{python} 會換成實際路徑）；
-                verify：刀路驗證指令（Stage 2 / 3，可省略）
-  design        設計形狀：file = .FCStd（加 object = 物件 Label）或 .step / .stp；make = 檔案不存在時產生它的指令（可省略）
-  stock         毛坯：min（設計座標）、size（mm）
+                verify：刀路驗證指令（Stage 2 / 3，可省略）。
+                注意 tag 要一致：claude_case01 範本的 02 / 03 / 05 用 tag 去讀 out/stage1_<tag>.json（tag 尾巴的 arc / opt 會去掉），
+                所以 steps 裡 01 的 cfg tag、05 的第 3 個參數、verify 的 tag 必須對得上
+  design        設計形狀：file = .step / .stp（建議：最單純，直接用客戶給的模型）或 .FCStd（加 object = 物件 Label）；
+                make = 檔案不存在時產生它的指令（可省略）
+  stock         毛坯：min（設計座標）、size（mm）。頂面（台面 110 + 墊板 + size z）要在相機焦平面範圍內：
+                v14 相機最高只能對焦到台面上 30 mm，毛坯高超過約 28 mm 時全景只能離焦拍（仍可量，但誤差變大）
   tools         {刀號: kind（flat / ball / bull）、d、flute、corner_r}
   fixtures      "clamps"（毛坯四邊外 15 mm 各一塊壓板，12 × 30 × 12）、"vise"（左右鉗口），或自己列 [{name, size, centre}]
-  nominal       agent 知道的名目值：origin（設計原點大約在工作台哪裡）、stickout（刀具伸出名目值）
+  nominal       agent 知道的名目值：origin（設計原點大約在工作台哪裡）、stickout（刀具伸出名目值）。
+                origin 怎麼選：讓毛坯中心大約在工作台座標 (0, 0)，即 origin = (−毛坯中心 x, −毛坯中心 y, 110)
+                （110 = 台面高；case01 毛坯中心 (40, 40) → (−40, −40, 110)）。工作區 300 × 300，偏太多會超行程
   scenario      模擬用的「真相」（只有 twin 知道）：origin_offset（實際 − 名目，z 含墊板）、yaw（度）、
                 stickout {刀號: 真實伸出}、fault {tool, op（工序名開頭）, loss（斷掉 mm）}（可省略）
   measure       probe_grid（探棒 N × N）、probe_margin（離毛坯邊）、probe_clear（G0 下到頂面上方幾 mm）、pano_margin（全景外擴）
@@ -179,20 +186,28 @@ class Workpiece:
             raise RuntimeError("design_heightmap.py 失敗：" + (r.stderr or r.stdout)[-800:])
         return np.load(cache, allow_pickle=True)["h"]
 
-    def compare(self, tw):
-        """加工結果（twin 高度場）vs 設計：形狀範圍內（往內縮 1.5 mm）的殘料統計與過切格數"""
+    def compare(self, tw, wall_deg=60.0):
+        """加工結果（twin 高度場）vs 設計：形狀範圍內（往內縮 1.5 mm）的殘料統計與過切格數。
+        陡壁（設計坡度 > wall_deg，例如凸台側壁、台階）和旁邊一格不評：twin 格點 0.5 mm，落在台階邊上的格子
+        高度差可達整個壁高，會誤報成殘料 / 過切（精確的全場檢查看 Stage 3）。"""
         import numpy as np
         D = self.design_heights(tw.hm)
         if D is None:
             return None
-        from scipy.ndimage import binary_erosion
-        inside = binary_erosion(np.isfinite(D), iterations=max(1, int(round(1.5 / tw.hm.res))))
-        E = tw.hm.H[inside] - D[inside]
+        from scipy.ndimage import binary_dilation, binary_erosion
+        res = tw.hm.res
+        part = np.isfinite(D)
+        inside = binary_erosion(part, iterations=max(1, int(round(1.5 / res))))
+        Df = np.where(part, D, np.nanmin(D))
+        gy, gx = np.gradient(Df, res)
+        wall = binary_dilation(np.degrees(np.arctan(np.hypot(gx, gy))) > wall_deg, iterations=1)
+        ok = inside & ~wall
+        E = tw.hm.H[ok] - D[ok]
         if E.size == 0:
             return None
         q = lambda p: round(float(np.percentile(E, p)), 3)
         return dict(residual=dict(median=q(50), p95=q(95), min=round(float(E.min()), 3), max=round(float(E.max()), 3)),
-                    overcut_cells=int((E < -0.1).sum()), cells=int(E.size))
+                    overcut_cells=int((E < -0.1).sum()), cells=int(E.size), wall_cells_skipped=int((inside & wall).sum()))
 
 
 def op_lines(nc, name):

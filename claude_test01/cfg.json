@@ -1,0 +1,28 @@
+{
+ "tag": "t01",
+ "t1": {
+  "dia": 6.0,
+  "rpm": 12000,
+  "feed": 1200,
+  "plunge": 300
+ },
+ "t2": {
+  "dia": 6.0,
+  "rpm": 16000,
+  "feed": 900,
+  "plunge": 300
+ },
+ "rough": {
+  "stepdown": 2.0,
+  "stepover": 25
+ },
+ "spiral": {
+  "scallop": 0.005,
+  "final_rev": true,
+  "z_floor_margin": 0.5
+ },
+ "perimeter": {
+  "skin": 0.15,
+  "last": true
+ }
+}

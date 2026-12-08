@@ -1,6 +1,7 @@
 {
   "name": "case01_v6",
   "_note": "case01 原版：80 x 80 x 10 底座 + R25 半球；毛坯 82 x 82 x 36（原版，頂面高過相機焦平面，只能離焦拍）",
+  "material": "（未記錄）",
   "toolpath": {
     "nc": "claude_case01/out/case01_v6arc.nc",
     "cwd": "claude_case01",

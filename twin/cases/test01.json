@@ -1,0 +1,33 @@
+{
+  "name": "test01",
+  "material": "AL6061",
+  "_note": "測試件 test01：70 x 50 x 6 底座 + D30 x 8 圓柱凸台（頂邊 R3 圓角），凸台中心 (35, 25)；毛坯 72 x 52 x 15（每邊 +1、頂面 +1）",
+  "toolpath": {
+    "nc": "claude_test01/out/test01_t01arc.nc",
+    "cwd": "claude_test01",
+    "env": {"CASE_CFG": "cfg.json"},
+    "steps": [
+      ["{freecadcmd}", "01_generate_toolpath.py"],
+      ["{python}", "05_postprocess.py", "out/test01_t01.nc", "out/test01_t01arc.nc"]
+    ],
+    "verify": [
+      ["{freecadcmd}", "02_simulate_cut.py", "out/test01_t01arc.nc", "t01arc"],
+      ["{freecadcmd}", "03_check_residual.py", "t01arc"]
+    ]
+  },
+  "design": {"file": "test_parts/test01.step"},
+  "stock": {"min": [-1, -1, 0], "size": [72, 52, 15]},
+  "tools": {
+    "1": {"kind": "flat", "d": 6, "flute": 22},
+    "2": {"kind": "ball", "d": 6, "flute": 22}
+  },
+  "fixtures": "clamps",
+  "nominal": {"origin": [-35, -25, 110], "stickout": 40},
+  "scenario": {
+    "_note": "模擬用真相：毛坯偏 (+1.8, -1.2)、歪 0.4 度、底下墊 2 mm；無斷刀",
+    "origin_offset": [1.8, -1.2, 2.0],
+    "yaw": 0.4,
+    "stickout": {"1": 41.0, "2": 34.5}
+  },
+  "measure": {"probe_grid": 5, "probe_margin": 6, "probe_clear": 2.0, "pano_margin": 10}
+}
