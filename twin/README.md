@@ -21,11 +21,14 @@ G-code ──► sanitize_comments（error:93 防呆）──► grblHAL 模擬�
 | `grblhal_runner.py` | `run_gcode(nc, settings)`：跑 grblHAL 模擬器，回傳拒收行、警報、軌跡、真實工時，軌跡對回 G-code 行號／刀號／工序 |
 | `cnc_twin.py` | `CNCTwin`：機台 + 刀具 + 毛坯 + 夾具，`run_gcode()` 試機，`render()` 截圖 |
 | `setup_session.py` | `SetupSession`：上機前量測與加工中檢查（稜鏡校刀、探棒量高、相機全景、修 G-code、刀具檢查） |
-| `demo_case01.py` | case01 整支程式試機（`--setup vise|clamps`，完美對位） |
+| `run_case.py` | **一鍵流程（任何工件）**：讀 `cases/<工件>.json` → 編程（必要時重產 G-code）→ 刀路驗證 → `run_setup` → 錄播放資料；`--new <工件>` 產生設定檔範本 |
+| `workpiece.py` / `cases/*.json` | 工件設定檔：毛坯、刀具、夾具、名目位置、模擬真相（擺放誤差、伸出、斷刀）、刀路指令、設計形狀；欄位說明在 `workpiece.py` 開頭 |
+| `run_setup.py` | 完整上機流程演練（任何工件，`--case`）：毛坯位置、歪斜、墊板、刀長都未知，agent 自己量（含斷刀故障注入），加工後比對設計 |
+| `demo_case01.py` | 整支程式試機（`--case`，預設 case01_v6；`--setup vise|clamps`，完美對位） |
 | `fly_capture.py` | 相機飛拍：產生蛇行掃描 + `M62/M63` 觸發的 G-code（可單獨給真機用）；twin 上在實際觸發位置拍照、拼接、找邊 |
 | `probe_grid.py` | 探棒連續探測：一支 G-code 探完所有點（`G38.2` 快探 + 慢探）；twin 上由模擬器回報 `[PRB]` |
 | `machine_path.py` | 量測程式共用：相機／探棒 ↔ 機台軸換算（只用 manifest）、twin 表面高度、沿 grblHAL 軌跡檢查碰撞 |
-| `demo_setup_case01.py` | 完整上機流程演練：毛坯位置、歪斜、墊板、刀長都未知，agent 自己量（含斷刀故障注入）；預設縮小版 case01（`--tag v7s`） |
+| `demo_setup_case01.py` | case01 的相容入口：`--tag v7s` = `run_setup.py --case case01_v7s` |
 | `fc_twin.py` / `fc_render.py` | FreeCAD 版：同一個 grblHAL 軌跡在 v14 FreeCAD 實體上檢查干涉；FreeCAD GUI 出圖（xvfb） |
 
 ## FreeCAD 版（`fc_twin.py`）：同一個 grblHAL 軌跡，直接在 v14 的 FreeCAD 實體上檢查
@@ -230,6 +233,7 @@ python3 twin/probe_grid.py --points="-30,-30 -10,-32 -32,-10" --top 137 -o probe
 
 ## 互動檢視（MuJoCo 視窗）與顯示範圍
 
+- 三支檢視都用 `--case <工件>` 選工件設定檔（預設 `case01_v7s`）；播放資料存在 `out/cases/<工件>/`。
 - `view_twin.py`：播放加工（G-code 軌跡，毛坯邊播邊切）。
 - `view_setup.py`：播放上機量測（稜鏡校刀 → 探棒整面網格 → 飛拍）。時間軸用 grblHAL 回報的機台時間（G0 快、量測段照進給）。
   `--probe` 只播探棒、`--fly` 只播飛拍、`--warp 0.3` 讓毛坯頂面翹曲、`--grid 5` 網格點數。畫面文字用英文（MuJoCo 字型沒有中文）。

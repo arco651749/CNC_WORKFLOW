@@ -1,7 +1,7 @@
 """
 view_jog.py — 自己動 X/Y/Z（手動寸動）看機台：鍵盤或右邊 Control 滑桿，即時顯示座標與干涉
 
-    python twin/view_jog.py [--setup clamps|vise] [--stock 82,82,36] [--tool 1]
+    python twin/view_jog.py [--case case01_v7s] [--setup clamps|vise] [--tool 1]
 
 - 鍵盤（機械座標 MPos 方向，跟 grblHAL 一樣）：
     ←/→ = X−/X+    ↑/↓ = Y+/Y−    PageUp/PageDown = Z+/Z−
@@ -27,25 +27,18 @@ os.environ["MUJOCO_GL"] = "glfw"
 import mujoco                                       # noqa: E402
 import mujoco.viewer                                # noqa: E402
 from cnc_twin import CNCTwin                        # noqa: E402
+from workpiece import Workpiece, add_case_arg       # noqa: E402
 from view_common import Jog, keep_vis_flags, hide_stand, nice_lighting, toggle_edges   # noqa: E402
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--setup", default="clamps", choices=["clamps", "vise"])
-ap.add_argument("--stock", default="82,82,36")
-ap.add_argument("--tool", type=int, default=1, choices=[1, 2])
+add_case_arg(ap)
+ap.add_argument("--setup", default=None, choices=["clamps", "vise"], help="夾具（預設 = 設定檔 fixtures）")
+ap.add_argument("--tool", type=int, default=None, help="刀號（預設 = 設定檔第一把）")
 a = ap.parse_args()
 
-sx, sy, sz = (float(v) for v in a.stock.split(","))
-tw = CNCTwin()
-tw.set_tools({1: dict(kind="flat", d=6, flute=22, stickout=40), 2: dict(kind="ball", d=6, flute=22, stickout=40)})
-tw.set_stock(size=(sx, sy, sz), work_min=(-1, -1, 0), work_origin_table=(-40, -40, 110))
-if a.setup == "vise":
-    tw.add_fixture("jaw_left", size=(12, 100, 8), centre_work=(-7, 40))
-    tw.add_fixture("jaw_right", size=(12, 100, 8), centre_work=(sx + 5, 40))
-else:
-    for nm, cx, cy in (("clamp_w", -16, 40), ("clamp_e", sx + 14, 40), ("clamp_s", 40, -16), ("clamp_n", 40, sy + 14)):
-        w, h = (12, 30) if nm in ("clamp_w", "clamp_e") else (30, 12)
-        tw.add_fixture(nm, size=(w, h, 12), centre_work=(cx, cy))
+wp = Workpiece.load(a.case)
+tw = wp.make_twin(truth=False, fixtures=wp.fixtures(a.setup) if a.setup else None)
+a.tool = a.tool or min(wp.tools)
 tw.edges = True
 tw._build()
 m, d, sb = tw.sb.m, tw.sb.d, tw.sb

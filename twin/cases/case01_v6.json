@@ -1,0 +1,33 @@
+{
+  "name": "case01_v6",
+  "_note": "case01 原版：80 x 80 x 10 底座 + R25 半球；毛坯 82 x 82 x 36（原版，頂面高過相機焦平面，只能離焦拍）",
+  "toolpath": {
+    "nc": "claude_case01/out/case01_v6arc.nc",
+    "cwd": "claude_case01",
+    "env": {"CASE_CFG": "cfg_v6.json"},
+    "steps": [
+      ["{freecadcmd}", "01_generate_toolpath.py"],
+      ["{python}", "05_postprocess.py", "out/case01_v6.nc", "out/case01_v6arc.nc", "v6"]
+    ],
+    "verify": [
+      ["{freecadcmd}", "02_simulate_cut.py", "out/case01_v6arc.nc", "v6arc"],
+      ["{freecadcmd}", "03_check_residual.py", "v6arc"]
+    ]
+  },
+  "design": {"file": "claude_case01/out/case01_v6.FCStd", "object": "Target"},
+  "stock": {"min": [-1, -1, 0], "size": [82, 82, 36]},
+  "tools": {
+    "1": {"kind": "flat", "d": 6, "flute": 22},
+    "2": {"kind": "ball", "d": 6, "flute": 22}
+  },
+  "fixtures": "clamps",
+  "nominal": {"origin": [-40, -40, 110], "stickout": 40},
+  "scenario": {
+    "_note": "模擬用真相：毛坯偏 (+2.37, -1.84)、歪 0.6 度、底下墊 2 mm；T2 在半球螺旋精修中途斷 1.8 mm",
+    "origin_offset": [2.37, -1.84, 2.0],
+    "yaw": 0.6,
+    "stickout": {"1": 41.27, "2": 33.60},
+    "fault": {"tool": 2, "op": "T2_07", "loss": 1.8}
+  },
+  "measure": {"probe_grid": 5, "probe_margin": 6, "probe_clear": 2.0, "pano_margin": 10}
+}

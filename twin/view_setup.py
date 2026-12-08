@@ -1,11 +1,11 @@
 """
 view_setup.py — 用 MuJoCo 互動視窗播放「上機量測流程」：稜鏡校刀 → 探棒連續探測 → 相機飛拍全景
 
-    python twin/view_setup.py [--speed 1] [--record] [--grid 5] [--probe | --fly]
+    python twin/view_setup.py [--case case01_v7s] [--speed 1] [--record] [--grid 5] [--probe | --fly]
 
-- 情境與 demo_setup_case01.py 相同（毛坯偏移 (+2.37, −1.84)、歪 0.6°、墊 2 mm；T1 伸出 41.27、T2 33.60）。
+- 工件與情境（毛坯、刀具、夾具、擺放誤差、刀具伸出）讀工件設定檔 --case（twin/cases/<名稱>.json，見 workpiece.py），與 run_setup.py 相同。
 - 第一次執行會先「錄製」：實際跑 SetupSession（grblHAL 模擬器 + 碰撞檢查 + 相機影像），把每個機台姿勢
-  （X/Y/Z、探棒 P、稜鏡蓋 C、目前刀具）與拍到的影像存到 twin/out/view_setup/record.pkl。之後直接播放；--record 重錄。
+  （X/Y/Z、探棒 P、稜鏡蓋 C、目前刀具）與拍到的影像存到 twin/out/cases/<名稱>/view_setup/record.pkl。之後直接播放；--record 重錄。
 - 播放：主軸頭、探棒、稜鏡蓋照錄到的姿勢移動；拍照時右上角顯示相機畫面，左上角顯示目前步驟與量到的數值。
 - 探棒：整面 N×N 網格（--grid，預設 5×5），一支 G-code 探完，量頂面平均、傾斜、平面度。
 - --probe 只播探棒段（放慢，標出每次接觸點與高度）；--fly 只播飛拍段（每拍一張留下視野框）。
@@ -21,7 +21,6 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "..", "TOOLS"))
-sys.path.insert(0, os.path.join(HERE, "..", "claude_case01"))
 os.environ["MUJOCO_GL"] = "glfw"
 
 import numpy as np                                  # noqa: E402
@@ -29,30 +28,32 @@ import mujoco                                       # noqa: E402
 from PIL import Image                               # noqa: E402
 from cnc_twin import CNCTwin                        # noqa: E402
 from setup_session import SetupSession              # noqa: E402
-import case_geom                                    # noqa: E402
+from workpiece import Workpiece, add_case_arg       # noqa: E402
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--tag", default="v7s")
+add_case_arg(ap)
 ap.add_argument("--speed", type=float, default=1.0, help="播放倍速（1 = 依機台速度）")
 ap.add_argument("--record", action="store_true", help="重新錄製")
 ap.add_argument("--record-only", action="store_true", help="只錄製，不開視窗")
 ap.add_argument("--warp", type=float, default=0.0,
                 help="毛坯頂面翹曲（mm）：中間鼓起這麼多 + X 方向一半的斜度；>0 時另存 record_warp.pkl")
-ap.add_argument("--grid", type=int, default=5, help="錄製時探棒整面網格 N×N（預設 5×5）")
+ap.add_argument("--grid", type=int, default=None, help="錄製時探棒整面網格 N×N（預設 = 設定檔 measure.probe_grid）")
 ap.add_argument("--probe", action="store_true", help="只播「探棒連續探測」這一段，放慢並標出每次接觸點與高度")
 ap.add_argument("--fly", action="store_true", help="只播「相機飛拍全景」這一段，每拍一張在毛坯上留下相機視野框")
 a = ap.parse_args()
-OUT = os.path.join(HERE, "out", "view_setup")
+wp = Workpiece.load(a.case)
+OUT = os.path.join(wp.out, "view_setup")
 REC = os.path.join(OUT, "record_warp.pkl" if a.warp > 0 else "record.pkl")
-G = case_geom.from_tag(a.tag)
+a.grid = a.grid or int(wp.measure["probe_grid"])
+MARGIN = float(wp.measure["probe_margin"])
+PANO_MARGIN = float(wp.measure["pano_margin"])
 
-STOCK_MIN = tuple(G.stock[:3])
-STOCK_SIZE = tuple(G.stock[k + 3] - G.stock[k] for k in range(3))
-NOMINAL_ORIGIN, NOMINAL_STICKOUT = (-40.0, -40.0, 110.0), 40.0
-TRUE_ORIGIN, TRUE_YAW = (-37.63, -41.84, 112.0), 0.6
-TRUE_TOOLS = {1: dict(kind="flat", d=6, flute=22, stickout=41.27), 2: dict(kind="ball", d=6, flute=22, stickout=33.60)}
+STOCK_MIN, STOCK_SIZE = wp.stock_min, wp.stock_size
+NOMINAL_ORIGIN, NOMINAL_STICKOUT = wp.nominal_origin, wp.nominal_stickout
+TRUE_ORIGIN, TRUE_YAW = wp.true_origin, wp.true_yaw
+TRUE_TOOLS = wp.tool_dict(truth=True)
 INSET = (320, 270)
-PROBE_CLEAR = 2.0         # 網格探測：G0 下到量到的頂面上方幾 mm（頂面高低差須小於這個值，否則 G0 會撞）
+PROBE_CLEAR = float(wp.measure["probe_clear"])   # 網格探測：G0 下到量到的頂面上方幾 mm（頂面高低差須小於這個值，否則 G0 會撞）
 RAPID = 100.0            # G0 最高速 mm/s（grblHAL $110–$112 = 6000 mm/min）        # 相機畫面插圖 寬 × 高
 
 
@@ -70,14 +71,7 @@ def warp_heights():
 
 
 def make_twin():
-    tw = CNCTwin()
-    tw.set_tools({k: dict(v) for k, v in TRUE_TOOLS.items()})
-    tw.set_stock(size=STOCK_SIZE, work_min=STOCK_MIN, work_origin_table=TRUE_ORIGIN, yaw=TRUE_YAW,
-                 heights=warp_heights() if a.warp > 0 else None)
-    for nm, cx, cy in (("clamp_w", -16, 40), ("clamp_e", 96, 40), ("clamp_s", 40, -16), ("clamp_n", 40, 96)):
-        sx, sy = (12, 30) if nm in ("clamp_w", "clamp_e") else (30, 12)
-        tw.add_fixture(nm, size=(sx, sy, 12), centre_work=(cx, cy))
-    return tw
+    return wp.make_twin(truth=True, heights=warp_heights() if a.warp > 0 else None)
 
 
 # ====================================================================== 錄製
@@ -193,14 +187,14 @@ def record():
         rec["results"].append((len(rec["poses"]), f"T{n} stickout {ts[n]['stickout']:.3f} mm (true {TRUE_TOOLS[n]['stickout']})"))
     ox, oy, oz = NOMINAL_ORIGIN
     # 整面網格 N×N（蛇行），離名目毛坯邊 6 mm（擺放誤差 ~3 mm + 歪斜 0.6° 仍在毛坯上）
-    gx = np.linspace(ox + STOCK_MIN[0] + 6, ox + STOCK_MIN[0] + STOCK_SIZE[0] - 6, a.grid)
-    gy = np.linspace(oy + STOCK_MIN[1] + 6, oy + STOCK_MIN[1] + STOCK_SIZE[1] - 6, a.grid)
+    gx = np.linspace(ox + STOCK_MIN[0] + MARGIN, ox + STOCK_MIN[0] + STOCK_SIZE[0] - MARGIN, a.grid)
+    gy = np.linspace(oy + STOCK_MIN[1] + MARGIN, oy + STOCK_MIN[1] + STOCK_SIZE[1] - MARGIN, a.grid)
     pts = [(float(x), float(y)) for j, y in enumerate(gy) for x in (gx if j % 2 == 0 else gx[::-1])]
     step(f"2. Probe grid {a.grid}x{a.grid} = {len(pts)} points (G38.2, one program)")
     # 先在中央探一點（只知道名目高度：從預估 +6 mm 上方慢慢找），得到真實頂面；
     # 網格就用 G0 快速下到「量到的頂面 + 2 mm」再 G38.2，慢探前只退 0.5 mm → 每點少爬約 8 mm 的 F300
     cx0, cy0 = ox + STOCK_MIN[0] + STOCK_SIZE[0] / 2, oy + STOCK_MIN[1] + STOCK_SIZE[1] / 2
-    z_seed = ses.probe_points([(cx0, cy0)], z_top_guess=oz + STOCK_SIZE[2] + 6)["points"][0]["z"]
+    z_seed = ses.probe_points([(cx0, cy0)], z_top_guess=oz + wp.stock_top + 6)["points"][0]["z"]
     pr = ses.probe_points(pts, z_top_guess=z_seed, clear=PROBE_CLEAR, back=0.5)
     xyz = np.array([(p["table"][0], p["table"][1], p["z"]) for p in pr["points"]], float)
     A = np.c_[np.ones(len(xyz)), xyz[:, 0], xyz[:, 1]]
@@ -219,9 +213,9 @@ def record():
     print("各點 量測 / 真實：", " ".join(f"{m_:.3f}/{t_:.3f}" for m_, t_ in zip(xyz[:, 2], truth)))
     print(f"與真實表面最大誤差 {np.abs(err).max():.4f}")
     print(f"探測 {len(pts)} 點：平均 {top:.3f}、高低差 {np.ptp(xyz[:, 2]):.4f}、平面度 {flat:.4f}、{pr['duration_s']:.1f} s")
-    x0, y0 = ox + STOCK_MIN[0] - 10, oy + STOCK_MIN[1] - 10
+    x0, y0 = ox + STOCK_MIN[0] - PANO_MARGIN, oy + STOCK_MIN[1] - PANO_MARGIN
     step("3. Fly-capture panorama (60 mm/s non-stop, M62/M63 trigger)")
-    pano = ses.panorama_fly(x0, y0, x0 + STOCK_SIZE[0] + 20, y0 + STOCK_SIZE[1] + 20, z_focus=top)
+    pano = ses.panorama_fly(x0, y0, x0 + STOCK_SIZE[0] + 2 * PANO_MARGIN, y0 + STOCK_SIZE[1] + 2 * PANO_MARGIN, z_focus=top)
     (oxm, oym), yaw_m = ses.origin_from_rect(pano["stock"], STOCK_MIN)
     rec["results"].append((len(rec["poses"]), f"Origin ({oxm:.3f}, {oym:.3f}) (true {TRUE_ORIGIN[0]}, {TRUE_ORIGIN[1]})  yaw {yaw_m:.3f} deg (true {TRUE_YAW})"))
     step("Done: offsets into G-code (G10 L2, G43.1, XY rotation)")
@@ -230,7 +224,7 @@ def record():
     grblhal_runner.run_gcode = orig_run_gcode
     rec["version"] = 3
     rec["panorama"] = os.path.join(OUT, "panorama.png")
-    rec["model"] = dict(tag=a.tag)
+    rec["model"] = dict(case=wp.name)
     pickle.dump(rec, open(REC, "wb"))
     print(f"錄好 {len(rec['poses'])} 個姿勢、{len(rec['shots'])} 張影像")
     return rec

@@ -1,9 +1,9 @@
 """
 view_twin.py — 用 MuJoCo 互動視窗即時播放 v14 機台加工（可旋轉、縮放、暫停、調速）
 
-    python twin/view_twin.py [nc] [--speed 40] [--setup clamps|vise] [--stock 82,82,36]
+    python twin/view_twin.py [nc] [--case case01_v7s] [--speed 40] [--setup clamps|vise]
 
-- 機台、夾具、刀具與 demo_case01.py 相同（完美對位）。毛坯高度場邊播邊切，主軸頭照軌跡移動。
+- 工件、毛坯、刀具、夾具讀工件設定檔 --case（twin/cases/<名稱>.json），完美對位在名目位置。毛坯高度場邊播邊切，主軸頭照軌跡移動。
 - 軌跡直接取自 G-code（gcode_parser，G2/G3 已插補），依各段 F 與 G0 = 3000 mm/min 計時，
   所以可以立刻開始播放（grblHAL 的精確軌跡與碰撞檢查請用 demo_case01.py / fc_twin.py）。
 - 操作：滑鼠左鍵拖曳旋轉、右鍵平移、滾輪縮放；空白鍵 暫停/繼續；+/- 加速/減速；R 從頭重播；E 描邊（零件真實邊界，先跑 freecadcmd twin/fc_edges.py）開 / 關；
@@ -29,27 +29,20 @@ import mujoco.viewer                                # noqa: E402
 from cnc_twin import CNCTwin                        # noqa: E402
 from gcode_parser import parse_nc                   # noqa: E402
 from heightmap_sim import Tool                      # noqa: E402
+from workpiece import Workpiece, add_case_arg       # noqa: E402
 
 ap = argparse.ArgumentParser()
-ap.add_argument("nc", nargs="?", default=os.path.join(HERE, "..", "claude_case01", "out", "case01_v6arc.nc"))
+ap.add_argument("nc", nargs="?", default=None, help="G-code（預設 = 工件設定檔 toolpath.nc）")
+add_case_arg(ap)
 ap.add_argument("--speed", type=float, default=40.0, help="播放倍速（機台時間 / 實際時間）")
-ap.add_argument("--setup", default="clamps", choices=["clamps", "vise"])
-ap.add_argument("--stock", default="82,82,36", help="毛坯尺寸 X,Y,Z（工件座標從 -1,-1,0 起）")
+ap.add_argument("--setup", default=None, choices=["clamps", "vise"], help="夾具（預設 = 設定檔 fixtures）")
 ap.add_argument("--rapid", type=float, default=3000.0, help="G0 速度 mm/min（只影響播放計時）")
 a = ap.parse_args()
 
-# ---------------------------------------------------------------- 機台設定（同 demo_case01）
-sx, sy, sz = (float(v) for v in a.stock.split(","))
-tw = CNCTwin()
-tw.set_tools({1: dict(kind="flat", d=6, flute=22, stickout=40), 2: dict(kind="ball", d=6, flute=22, stickout=40)})
-tw.set_stock(size=(sx, sy, sz), work_min=(-1, -1, 0), work_origin_table=(-40, -40, 110))
-if a.setup == "vise":
-    tw.add_fixture("jaw_left", size=(12, 100, 8), centre_work=(-7, 40))
-    tw.add_fixture("jaw_right", size=(12, 100, 8), centre_work=(sx + 5, 40))
-else:
-    for nm, cx, cy in (("clamp_w", -16, 40), ("clamp_e", sx + 14, 40), ("clamp_s", 40, -16), ("clamp_n", 40, sy + 14)):
-        w, h = (12, 30) if nm in ("clamp_w", "clamp_e") else (30, 12)
-        tw.add_fixture(nm, size=(w, h, 12), centre_work=(cx, cy))
+# ---------------------------------------------------------------- 機台設定（工件設定檔；完美對位在名目位置，伸出 = 名目）
+wp = Workpiece.load(a.case)
+a.nc = a.nc or wp.ensure_nc()
+tw = wp.make_twin(truth=False, fixtures=wp.fixtures(a.setup) if a.setup else None)
 tw.edges = True                                     # 描邊（CAD 真實邊界，E 切換）
 tw._build()
 m, d = tw.sb.m, tw.sb.d
