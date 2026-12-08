@@ -420,8 +420,40 @@ Stage 2/3 只看「刀尖包絡 vs 工件」；上機前還要問三件事，交
 - **整台機器會不會撞**：v14 機台（CNC-DESIGN 模型）照 grblHAL 的實際軌跡移動，檢查刀桿、ER11 螺帽、主軸、相機、探針 vs 毛坯／夾具／工作台；刀刃切到夾具（虎鉗、壓板）另報 `fixture_hit`；軸超行程報 `out_of_travel`。
 - **真實工時**：含加減速、轉角降速（長度 ÷ 進給的估算會偏短）。
 
+**新工件一律用工件設定檔 + 一鍵流程**（程式一覽與步驟表見 `twin/PROGRAMS.md`）：
+
+1. `python twin/run_case.py --new <工件>` 產生 `twin/cases/<工件>.json`，再填：
+   - `toolpath`：上機用 G-code 路徑；重產它的指令（本案例的 01 → 05）；驗證指令（02 / 03）。
+   - `design`：設計形狀，FCStd 的 `Target` 物件或 STEP。
+   - `stock`：毛坯。
+   - `tools`：刀具。
+   - `fixtures`：夾具，`clamps` / `vise` 或自己列。
+   - `nominal`：名目擺放位置與刀具伸出。
+   - `scenario`：模擬用的擺放誤差、真實伸出、斷刀。
+   - `measure`：探棒網格、全景外擴。
+
+   欄位說明在 `twin/workpiece.py` 開頭；範例是 `twin/cases/case01_v7s.json`。
+2. `python twin/run_case.py <工件> --regen --verify` 依序執行：
+   1. 編程；
+   2. Stage 2 / 3 驗證；
+   3. 對刀；
+   4. 探棒 N × N 量頂面；
+   5. 飛拍校正工件；
+   6. 修 G-code（G10 L2、G43.1、XY 旋轉）；
+   7. grblHAL 虛擬加工；
+   8. 刀具檢查；
+   9. 比對設計；
+   10. 錄播放資料。
+
+   結果在 `twin/out/cases/<工件>/summary.json`，上機用程式是 `setup/<工件>_setup.nc`。
+3. 看畫面用 `view_setup.py` / `view_twin.py` / `view_jog.py`，都加 `--case <工件>`。
+
+對刀、校正、虛擬加工對任何工件通用，**不要為新工件改 twin 的程式**；工件差異都寫進設定檔。
+
+只想用完美對位試跑整支程式（不量測）：
+
 ```bash
-python3 twin/demo_case01.py claude_case01/out/case01_v6arc.nc --setup clamps --video run.mp4
+python3 twin/demo_case01.py --case case01_v6 --setup clamps --video run.mp4
 ```
 
 **Windows 原生**（不需 WSL）：`powershell -ExecutionPolicy Bypass -File twin\windows\setup_windows.ps1` 一次設定好（w64devkit GCC 編譯 grblHAL 模擬器並套用 Windows stdin 補丁、FreeCAD 匯出 v14 網格、MuJoCo 用 glfw 渲染），說明與實測結果見 `twin/windows/README_windows.md`；路徑預設由 `twin/twin_paths.py` 依平台決定。
@@ -431,7 +463,7 @@ case01 v6 實測：
 - 修好後 0 拒收，grblHAL 工時 51.7 min（另 3 次人工換刀）；用 8 mm 高虎鉗鉗口夾毛坯底部 → `T1_08_PerimeterRough` 切到 z 8 時切到鉗口（外框切到 z 0.15，夾持必須在毛坯外側或底下墊高）。
 
 **上機流程（`twin/setup_session.py`，v14 的相機 + 稜鏡 + 探棒）**：先校刀 → 探棒量工件高度 → 相機拍全景 → 修 G-code → grblHAL 加工 → 刀具檢查。
-twin 保管真相（毛坯實際位置、歪斜、墊板、刀具實際伸出長、會不會斷刀），agent 只知道名目值。`twin/demo_setup_case01.py` 實測：
+twin 保管真相（毛坯實際位置、歪斜、墊板、刀具實際伸出長、會不會斷刀），agent 只知道名目值。`twin/run_setup.py`（舊名 `demo_setup_case01.py`；以下是最早用 3 點探棒的 case01 v6 紀錄）實測：
 
 | | 真相 | 量到 | 誤差 |
 | :--- | :--- | :--- | :--- |
@@ -448,6 +480,12 @@ twin 保管真相（毛坯實際位置、歪斜、墊板、刀具實際伸出長
   Stage 3 ALL PASS（過切 0、殘料 0.0187 / 0.0058），grblHAL 工時 38.8 min。上機流程演練（墊板 2 mm → 頂面 z 137）：全景對焦（離焦 0），
   量測誤差與原版相同（原點 0.019、頂面 −0.001、刀長 ±0.005、歪斜 −0.0001°），加工 0 碰撞、底座平面誤差 +0.005；
   斷刀被刀具檢查抓到；不量測直接跑 → `T1_08_PerimeterRough` 切進台面。
+- 改用工件設定檔後（2026-12-08，`run_case.py case01_v7s`，探棒 5 × 5 網格）：
+  - 對刀誤差 ±0.005；
+  - 原點誤差 (−0.029, −0.019)，歪斜誤差 −0.0004°；
+  - 加工 0 碰撞，38.79 min；
+  - 斷刀抓到，殘料中位數 0.005；
+  - 結果與改前相同，全流程約 6 min。
 
 ---
 
