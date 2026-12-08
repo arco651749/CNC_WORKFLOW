@@ -4,6 +4,8 @@
 **MuJoCo 裡的 v14 機台**（CNC-DESIGN 的模型）照著軌跡移動，逐點檢查刀桿、ER11 螺帽、主軸、相機、探針有沒有撞到毛坯、夾具、工作台，
 同時用高度場把毛坯切掉，輸出報告與影片。
 
+> 校正、工件對位、加工各階段用到哪些程式：見 [PROGRAMS.md](PROGRAMS.md)。
+
 ```
 G-code ──► sanitize_comments（error:93 防呆）──► grblHAL 模擬器（0.005 mm/step，$100–102 = 200）
                                                    │  每 report_dt 秒的軸位置、ok/error、時間
