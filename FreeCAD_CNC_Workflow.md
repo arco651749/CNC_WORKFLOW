@@ -452,7 +452,7 @@ Stage 2/3 只看「刀尖包絡 vs 工件」；上機前還要問三件事，交
    10. 錄播放資料。
 
    結果在 `twin/out/cases/<工件>/summary.json`，上機用程式是 `setup/<工件>_setup.nc`。
-3. 看畫面用 `view_setup.py` / `view_twin.py` / `view_jog.py`，都加 `--case <工件>`。
+3. 看畫面用 `view_setup.py` / `view_twin.py` / `view_jog.py`，都加 `--case <工件>`。要有顯示器（Windows 或 Linux 桌面）；沒有顯示器的 Linux 只能錄播放資料（`view_setup.py --record-only`），之後拿到有桌面的電腦播放。
 
 對刀、校正、虛擬加工對任何工件通用，**不要為新工件改 twin 的程式**；工件差異都寫進設定檔。
 

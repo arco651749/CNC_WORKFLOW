@@ -20,9 +20,8 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "..", "TOOLS"))
-if os.environ.get("MUJOCO_GL") in ("egl", "osmesa"):
-    del os.environ["MUJOCO_GL"]
-os.environ["MUJOCO_GL"] = "glfw"
+from twin_paths import use_gl                       # noqa: E402
+use_gl(window=True)                                 # 互動視窗需要 glfw；Linux 沒有顯示器時說明後結束
 
 import mujoco                                       # noqa: E402
 import mujoco.viewer                                # noqa: E402

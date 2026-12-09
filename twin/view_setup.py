@@ -21,7 +21,8 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "..", "TOOLS"))
-os.environ["MUJOCO_GL"] = "glfw"
+from twin_paths import use_gl                       # noqa: E402
+use_gl(window="--record-only" not in sys.argv)      # 只錄製（不開視窗）時 Linux 無頭環境用 egl
 
 import numpy as np                                  # noqa: E402
 import mujoco                                       # noqa: E402

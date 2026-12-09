@@ -46,6 +46,28 @@ else:
 os.environ.setdefault("CNC_ROOT", DESIGN_ROOT)       # CNC-DESIGN 的 sandbox 讀這個
 
 
+def has_display():
+    """能不能開視窗：Windows 一律可以；Linux 要有 DISPLAY（X11）或 WAYLAND_DISPLAY"""
+    return IS_WIN or bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+
+
+def use_gl(window):
+    """選 MuJoCo 的 OpenGL 後端，要在 import mujoco 之前呼叫。
+    window=True（互動視窗）：glfw；Linux 沒有顯示器時直接結束並說明（egl / osmesa 開不了視窗）。
+    window=False（只算圖、不開視窗，例如 --record-only）：Windows = glfw（隱藏視窗）；Linux 有顯示器 = glfw，
+    沒有顯示器（雲端、SSH、CI）= egl（可用 MUJOCO_GL 環境變數改成 osmesa）。回傳選到的後端。"""
+    if window:
+        if not has_display():
+            raise SystemExit("互動視窗需要顯示器：這台 Linux 沒有 DISPLAY / WAYLAND_DISPLAY。"
+                             "請在有桌面的電腦上執行，或只錄資料（例如 view_setup.py --record-only）。")
+        os.environ["MUJOCO_GL"] = "glfw"
+    elif IS_WIN or has_display():
+        os.environ["MUJOCO_GL"] = "glfw"
+    elif os.environ.get("MUJOCO_GL") not in ("egl", "osmesa"):
+        os.environ["MUJOCO_GL"] = "egl"
+    return os.environ["MUJOCO_GL"]
+
+
 if __name__ == "__main__":
     for k in ("DESIGN_ROOT", "SIM", "FREECADCMD"):
         p = globals()[k]

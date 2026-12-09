@@ -8,7 +8,7 @@ view_twin.py — 用 MuJoCo 互動視窗即時播放 v14 機台加工（可旋�
   所以可以立刻開始播放（grblHAL 的精確軌跡與碰撞檢查請用 demo_case01.py / fc_twin.py）。
 - 操作：滑鼠左鍵拖曳旋轉、右鍵平移、滾輪縮放；空白鍵 暫停/繼續；+/- 加速/減速；R 從頭重播；E 描邊（零件真實邊界，先跑 freecadcmd twin/fc_edges.py）開 / 關；
   J 暫停播放改成手動寸動（方向鍵 X/Y、PageUp/PageDown Z、[ ] 寸動量，或右邊 Control 滑桿），再按 J 回到播放。
-  Windows 不需設定；Linux 需要有顯示器（不能用 MUJOCO_GL=egl）。
+  Windows 不需設定；Linux 需要有顯示器（沒有時會說明後結束）。
 """
 import argparse
 import math
@@ -19,9 +19,8 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "..", "TOOLS"))
-if os.environ.get("MUJOCO_GL") in ("egl", "osmesa"):      # 互動視窗需要 glfw
-    del os.environ["MUJOCO_GL"]
-os.environ["MUJOCO_GL"] = "glfw"
+from twin_paths import use_gl                       # noqa: E402
+use_gl(window=True)                                 # 互動視窗需要 glfw；Linux 沒有顯示器時說明後結束
 
 import numpy as np                                  # noqa: E402
 import mujoco                                       # noqa: E402

@@ -108,7 +108,7 @@ cd cnc-design && CNC_ROOT=$PWD /opt/freecad/bin/freecadcmd freecad/v14/26_export
 | :--- | :--- | :--- |
 | `GRBLHAL_SIM` | `/home/user/grblsim/grblhal-sim/build/grblHAL_sim` | 模擬器執行檔 |
 | `CNC_DESIGN_ROOT` | `/home/user/arco651749/cnc-design` | CNC-DESIGN checkout |
-| `MUJOCO_GL` | `egl` | 無頭渲染 |
+| `MUJOCO_GL` | Linux `egl`、Windows `glfw` | 無頭渲染；互動檢視由 `twin_paths.use_gl()` 依平台與有無顯示器自動選（見「互動檢視」） |
 
 ## 使用（agent API）
 
@@ -234,6 +234,7 @@ python3 twin/probe_grid.py --points="-30,-30 -10,-32 -32,-10" --top 137 -o probe
 ## 互動檢視（MuJoCo 視窗）與顯示範圍
 
 - 三支檢視都用 `--case <工件>` 選工件設定檔（預設 `case01_v7s`）；播放資料存在 `out/cases/<工件>/`。
+- OpenGL 後端（`twin_paths.use_gl()`）：Windows、有顯示器的 Linux 用 glfw；沒有顯示器的 Linux（雲端、SSH）只能 `view_setup.py --record-only` 錄播放資料（用 egl，`run_case.py` 第 4 步就是這個），開視窗會說明後結束。
 - `view_twin.py`：播放加工（G-code 軌跡，毛坯邊播邊切）。
 - `view_setup.py`：播放上機量測（稜鏡校刀 → 探棒整面網格 → 飛拍）。時間軸用 grblHAL 回報的機台時間（G0 快、量測段照進給）。
   `--probe` 只播探棒、`--fly` 只播飛拍、`--warp 0.3` 讓毛坯頂面翹曲、`--grid 5` 網格點數。畫面文字用英文（MuJoCo 字型沒有中文）。
